@@ -1,10 +1,12 @@
 import type {ReactElement} from 'react';
 import {MELEE, PLAYER} from '../game/constants';
-import {comboTier, getOrbDef, heatTier} from '../game/simulation';
+import {comboTier, getOrbDef, heatTier, maxHp} from '../game/simulation';
+import {stageAt} from '../game/stages';
+import {pluginDef} from '../game/plugins';
 import type {GameState} from '../game/types';
 
 /**
- * 戰鬥 HUD：HP / Reel / 票房熱度 / 連擊評級 / 音效球槽，固定貼在畫面最頂部。
+ * 戰鬥 HUD：HP / Reel / 票房熱度 / 連擊 / 音效球槽 / Boss 條 / 插件列。
  * 對照 GDD §12.1 行動端佈局：頂部溫度計與血條，底部剪輯滾輪與素材槽。
  */
 interface HudProps {
@@ -34,14 +36,17 @@ export function Hud({state, aliveCount}: HudProps) {
   const {player} = state;
   const tier = heatTier(player.heat);
   const combo = comboTier(player.combo);
-  const hpPct = Math.max(0, Math.min(100, (player.hp / PLAYER.MAX_HP) * 100));
+  const hpCap = maxHp(state);
+  const hpPct = Math.max(0, Math.min(100, (player.hp / hpCap) * 100));
   const reelPct = Math.max(0, Math.min(100, (player.reel / PLAYER.MAX_REEL) * 100));
-  const lowHp = player.hp <= PLAYER.MAX_HP * 0.3;
+  const lowHp = player.hp <= hpCap * 0.3;
 
-  // 熱度在當前階段內的進度（S++ 無上限，以一萬點為滿檔參照）
   const tierMax = tier.max === Infinity ? 10000 : tier.max;
   const heatPct = Math.max(0, Math.min(100, ((player.heat - tier.min) / Math.max(1, tierMax - tier.min)) * 100));
   const comboPct = Math.max(0, Math.min(100, (player.comboTimer / MELEE.COMBO_WINDOW) * 100));
+
+  const stage = stageAt(state.stageIndex);
+  const boss = state.enemies.find((e) => e.alive && e.kind === 'boss');
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col gap-2 p-3 pt-3 md:p-4 md:pt-4">
@@ -72,6 +77,15 @@ export function Hud({state, aliveCount}: HudProps) {
         </span>
       </div>
 
+      {/* Boss 條 */}
+      {boss && (
+        <div className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-xs text-[#f5d0fe]">龍哥 · 階 {state.bossPhase}</span>
+          <Bar pct={(boss.hp / boss.maxHp) * 100} color="#f5d0fe" track="bg-[#20131a]" />
+          <span className="w-12 shrink-0 text-right font-mono-nums text-xs text-[#f5d0fe]">{boss.hp}</span>
+        </div>
+      )}
+
       {/* 連擊窗口條 */}
       {player.combo > 0 && (
         <div className="flex items-center gap-2">
@@ -94,6 +108,29 @@ export function Hud({state, aliveCount}: HudProps) {
             );
           })
         )}
+      </div>
+
+      {/* 已裝備插件 */}
+      {state.plugins.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {state.plugins.map((id, i) => {
+            const def = pluginDef(id);
+            if (!def) return null;
+            return (
+              <span
+                key={`${id}-${i}`}
+                className="rounded border border-[#2c423b] bg-[#13201d] px-1.5 py-0.5 text-[10px]"
+                style={{color: def.rarity === 'legend' ? '#f5d0fe' : def.rarity === 'pro' ? '#7dd3fc' : '#8ba59b'}}
+              >
+                {def.name}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="text-[11px] tracking-[0.25em] text-[#5e746c]">
+        {stage.label} · {stage.subtitle}
       </div>
     </div>
   );

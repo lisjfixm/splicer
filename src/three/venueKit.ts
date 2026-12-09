@@ -111,6 +111,8 @@ export function matPBR(opts: {
   emissive?: number;
   emissiveIntensity?: number;
   envMapIntensity?: number;
+  transparent?: boolean;
+  opacity?: number;
 }): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color: opts.color,
@@ -120,6 +122,8 @@ export function matPBR(opts: {
     emissive: opts.emissive ?? 0x000000,
     emissiveIntensity: opts.emissiveIntensity ?? 0,
     envMapIntensity: opts.envMapIntensity ?? 0.5,
+    transparent: opts.transparent ?? false,
+    opacity: opts.opacity ?? 1,
   });
 }
 

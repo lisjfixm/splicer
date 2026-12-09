@@ -127,6 +127,27 @@ export const HEAT_EVENTS = {
   PLUGIN_REPEAT: -80,
 } as const;
 
+/** §3.1.5 抽格慢動作／加速時序 */
+export const SLOWMO = {
+  DURATION: 2.0, // 慢動作持續秒數
+  TIME_SCALE: 0.35, // 敵人時間流速（0.35x）
+  REEL_PER_SEC: 5, // 每秒消耗 Reel（§4.2）
+} as const;
+
+/** §9.7.2 龍哥 Boss 階段分界（血量比例） */
+export const BOSS_PHASES = [
+  {phase: 1, above: 0.667},
+  {phase: 2, above: 0.333},
+  {phase: 3, above: 0},
+] as const;
+
+/** 插件稀有度權重（§7.8.1 免費 60% / 專業 30% / 傳說 10%） */
+export const PLUGIN_RARITY = {
+  free: {weight: 60, color: '#e6ebf2', label: '免費版'},
+  pro: {weight: 30, color: '#7dd3fc', label: '專業版'},
+  legend: {weight: 10, color: '#f5d0fe', label: '破解傳說'},
+} as const;
+
 /** §4.7 難度縮放 */
 export const DIFFICULTY = {
   assistant: {hp: 0.8, damage: 0.6, attackSpeed: 0.9, moveSpeed: 0.9, reelDrop: 1.2},

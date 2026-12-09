@@ -3,8 +3,10 @@ import {buildAlleyScene, type AlleySceneHandle} from './alleyScene';
 import {buildDummy, buildPlayer, type ActorHandle} from './actors';
 import {disposeSceneRoot} from './disposeUtils';
 import {createPlayerMoveState, InputController, stepPlayerMove, type PlayerMoveState} from './input';
-import {matPBR} from './venueKit';
-import type {EnemyState, EnemyKind, OrbDrop} from '../game/types';
+import {matPBR, neonSignTex} from './venueKit';
+import {FxPool} from './fx';
+import {audio} from './audio';
+import type {CloneState, EnemyState, EnemyKind, GameState, OrbDrop, PipSlot} from '../game/types';
 
 /** 檢測當前瀏覽器是否能建立 WebGL 2 / 1 上下文。 */
 export function webglAvailable(): boolean {
@@ -57,6 +59,25 @@ interface OrbView {
   mat: THREE.MeshStandardMaterial;
 }
 
+interface CloneView {
+  id: string;
+  group: THREE.Group;
+  mat: THREE.MeshStandardMaterial;
+  x: number;
+  z: number;
+  phase: number;
+}
+
+interface PipView {
+  id: string;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  x: number;
+  z: number;
+  phase: number;
+  prefabId: string;
+}
+
 function damp(current: number, target: number, lambda: number, dt: number): number {
   return current + (target - current) * Math.min(1, lambda * dt);
 }
@@ -89,6 +110,10 @@ export class Stage {
 
   private input = new InputController();
   private move: PlayerMoveState = createPlayerMoveState();
+  private fx: FxPool | null = null;
+  private clones = new Map<string, CloneView>();
+  private pips = new Map<string, PipView>();
+  private decor: THREE.Group | null = null;
   /** 最近一次普攻事件時間戳（供 HUD／game 層訂閱）。 */
   public lastAttackAt = 0;
 
@@ -151,6 +176,9 @@ export class Stage {
     this.player = buildPlayer();
     this.player.group.position.set(this.move.x, 0, this.move.z);
     this.scene.add(this.player.group);
+
+    this.fx = new FxPool(this.scene);
+    this.syncDecor('act1-1');
   }
 
   /** 依 game 層敵人狀態重建／更新占位假人（新增補建、消失移除）。 */
@@ -223,10 +251,132 @@ export class Stage {
     }
   }
 
-  /** 指定敵人播放一次命中閃光。 */
-  flashEnemy(enemyId: string): void {
+  /** 指定敵人播放一次命中閃光；暴擊以金色粒子呈現。 */
+  flashEnemy(enemyId: string, crit = false): void {
     const view = this.enemies.get(enemyId);
-    if (view) view.flash = 1;
+    if (!view) return;
+    view.flash = 1;
+    if (this.fx) {
+      this.fx.burst(view.x, 1.1, view.z, crit ? 0xffd166 : 0xff5566, crit ? 18 : 10, crit ? 4 : 2.5);
+    }
+  }
+
+  /** 同步影分身占位（半透明青色複製體）。 */
+  syncClones(clones: CloneState[]): void {
+    const seen = new Set<string>();
+    for (const c of clones) {
+      seen.add(c.id);
+      let view = this.clones.get(c.id);
+      if (!view) {
+        const mat = matPBR({color: 0x2fd6c4, roughness: 0.5, metalness: 0.1, transparent: true, opacity: 0.55});
+        const group = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.7, 0.26), mat);
+        body.position.y = 1.0;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), mat);
+        head.position.y = 1.55;
+        group.add(body, head);
+        group.position.set(c.x, 0, c.z);
+        this.scene.add(group);
+        view = {id: c.id, group, mat, x: c.x, z: c.z, phase: Math.random() * Math.PI * 2};
+        this.clones.set(c.id, view);
+      }
+      view.x = c.x;
+      view.z = c.z;
+    }
+    for (const [id, view] of this.clones) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.group, this.scene);
+        this.clones.delete(id);
+      }
+    }
+  }
+
+  /** 同步畫中畫素材物件（巴士／摺凳／氣罐占位）。 */
+  syncPips(pips: PipSlot[]): void {
+    const seen = new Set<string>();
+    for (const p of pips) {
+      seen.add(p.id);
+      let view = this.pips.get(p.id);
+      if (!view) {
+        const mat = matPBR({color: 0xd9a520, roughness: 0.5, metalness: 0.2, emissive: 0xd9a520, emissiveIntensity: 0.3});
+        const geo = p.prefabId === 'bus'
+          ? new THREE.BoxGeometry(2.6, 1.2, 1.1)
+          : p.prefabId === 'barrel'
+            ? new THREE.CylinderGeometry(0.3, 0.3, 0.9, 14)
+            : new THREE.BoxGeometry(0.42, 0.1, 0.42);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(p.x, 0.6, p.z);
+        this.scene.add(mesh);
+        view = {id: p.id, mesh, mat, x: p.x, z: p.z, phase: Math.random() * Math.PI * 2, prefabId: p.prefabId};
+        this.pips.set(p.id, view);
+      }
+      view.x = p.x;
+      view.z = p.z;
+      view.prefabId = p.prefabId;
+    }
+    for (const [id, view] of this.pips) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.mesh, this.scene);
+        this.pips.delete(id);
+      }
+    }
+  }
+
+  /** 由 game 層狀態一次同步全部占位與場景點綴。 */
+  syncFromState(state: GameState): void {
+    this.syncEnemies(state.enemies);
+    this.syncOrbs(state.orbs);
+    this.syncClones(state.clones);
+    this.syncPips(state.pips);
+    this.syncDecor(state.stageId);
+  }
+
+  /** 依節點切換場景點綴（霓虹字牌、燈色、道具）。 */
+  syncDecor(stageId: string): void {
+    if (this.decor && this.decor.name === `decor-${stageId}`) return;
+    if (this.decor) {
+      disposeSceneRoot(this.decor, this.scene);
+      this.decor = null;
+    }
+    const decor = new THREE.Group();
+    decor.name = `decor-${stageId}`;
+
+    const theme: Record<string, {label: string; neon: string; light: number}> = {
+      'act1-1': {label: '後巷', neon: '#ff2d95', light: 0xff2d95},
+      'act1-2': {label: '大排檔', neon: '#2de08a', light: 0x2de08a},
+      'act1-3': {label: '鷹架', neon: '#7dd3fc', light: 0x6ec6ff},
+      'act1-6': {label: '攝影棚', neon: '#f5d0fe', light: 0xff5566},
+    };
+    const t = theme[stageId] ?? theme['act1-1'];
+    const tex = neonSignTex(t.label, t.neon);
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.8, 1.8),
+      new THREE.MeshStandardMaterial({map: tex, emissive: new THREE.Color(t.neon), emissiveIntensity: 0.5, roughness: 0.5}),
+    );
+    sign.position.set(0, 2.4, -8.6);
+    decor.add(sign);
+
+    const light = new THREE.PointLight(t.light, 0.8, 10, 1.5);
+    light.position.set(0, 2.6, -6);
+    decor.add(light);
+
+    // 節點專屬道具占位
+    if (stageId === 'act1-2') {
+      for (let i = -1; i <= 1; i++) {
+        const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), matPBR({color: 0xc23b2e, emissive: 0xc23b2e, emissiveIntensity: 0.5}));
+        lantern.position.set(i * 2.2, 2.2, -5);
+        decor.add(lantern);
+      }
+    } else if (stageId === 'act1-3') {
+      for (let i = -1; i <= 1; i++) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.4, 8), matPBR({color: 0x6b5a3a, roughness: 0.9}));
+        pole.position.set(i * 2.4, 1.7, -5);
+        decor.add(pole);
+      }
+    }
+
+    this.scene.add(decor);
+    this.decor = decor;
   }
 
   private bindPointer(): void {
@@ -296,9 +446,14 @@ export class Stage {
     if (attacked) {
       this.lastAttackAt = elapsed;
       this.player?.swing?.();
+      audio.swing();
+      this.fx?.spawnSlash(this.move.x, 1.2, this.move.z, this.move.facing, false);
       this.onAttack?.(this.move.attackStage);
     }
-    if (dashed) this.onDash?.();
+    if (dashed) {
+      audio.dash();
+      this.onDash?.();
+    }
 
     // 同步到場景角色
     if (this.player) {
@@ -312,6 +467,9 @@ export class Stage {
     this.player?.update(elapsed, delta);
     this.updateEnemies(elapsed, delta);
     this.updateOrbs(elapsed, delta);
+    this.updateClones(elapsed, delta);
+    this.updatePips(elapsed, delta);
+    this.fx?.update(delta);
 
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
@@ -361,6 +519,27 @@ export class Stage {
       view.mesh.position.y = 0.6 + Math.sin(elapsed * 2 + view.phase) * 0.1;
       const fade = view.ttl < 2 ? Math.max(0, view.ttl / 2) : 1;
       view.mat.opacity = fade;
+    }
+  }
+
+  /** 影分身：貼合站位、半透明呼吸浮動。 */
+  private updateClones(elapsed: number, delta: number): void {
+    for (const view of this.clones.values()) {
+      const g = view.group;
+      g.position.x = damp(g.position.x, view.x, 10, delta);
+      g.position.z = damp(g.position.z, view.z, 10, delta);
+      g.position.y = Math.sin(elapsed * 2 + view.phase) * 0.05;
+      view.mat.opacity = 0.45 + Math.sin(elapsed * 3 + view.phase) * 0.1;
+    }
+  }
+
+  /** 畫中畫物件：漂浮旋轉，臨近引爆前加重閃光。 */
+  private updatePips(elapsed: number, delta: number): void {
+    for (const view of this.pips.values()) {
+      view.mesh.position.x = damp(view.mesh.position.x, view.x, 10, delta);
+      view.mesh.position.z = damp(view.mesh.position.z, view.z, 10, delta);
+      view.mesh.rotation.y += delta * 1.5;
+      view.mesh.position.y = 0.7 + Math.sin(elapsed * 2 + view.phase) * 0.12;
     }
   }
 
@@ -430,6 +609,16 @@ export class Stage {
     this.enemies.clear();
     for (const view of this.orbs.values()) disposeSceneRoot(view.mesh, this.scene);
     this.orbs.clear();
+    for (const view of this.clones.values()) disposeSceneRoot(view.group, this.scene);
+    this.clones.clear();
+    for (const view of this.pips.values()) disposeSceneRoot(view.mesh, this.scene);
+    this.pips.clear();
+    this.fx?.dispose();
+    this.fx = null;
+    if (this.decor) {
+      disposeSceneRoot(this.decor, this.scene);
+      this.decor = null;
+    }
 
     if (this.alley) {
       disposeSceneRoot(this.alley.root, this.scene);
