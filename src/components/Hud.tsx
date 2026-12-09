@@ -2,7 +2,7 @@ import type {ReactElement} from 'react';
 import {MELEE, PLAYER} from '../game/constants';
 import {comboTier, getOrbDef, heatTier, maxHp} from '../game/simulation';
 import {stageAt} from '../game/stages';
-import {pluginDef} from '../game/plugins';
+import {pluginDef, countPlugin} from '../game/plugins';
 import type {GameState} from '../game/types';
 
 /**
@@ -110,19 +110,21 @@ export function Hud({state, aliveCount}: HudProps) {
         )}
       </div>
 
-      {/* 已裝備插件 */}
+      {/* 已裝備插件（重複取得合併顯示次數，稀有度配色） */}
       {state.plugins.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {state.plugins.map((id, i) => {
+          {[...new Map(state.plugins.map((id) => [id, id])).keys()].map((id) => {
             const def = pluginDef(id);
             if (!def) return null;
+            const copies = countPlugin(state, id);
+            const color = def.rarity === 'legend' ? '#f5d0fe' : def.rarity === 'pro' ? '#7dd3fc' : '#8ba59b';
             return (
               <span
-                key={`${id}-${i}`}
-                className="rounded border border-[#2c423b] bg-[#13201d] px-1.5 py-0.5 text-[10px]"
-                style={{color: def.rarity === 'legend' ? '#f5d0fe' : def.rarity === 'pro' ? '#7dd3fc' : '#8ba59b'}}
+                key={id}
+                className="rounded border bg-[#13201d] px-1.5 py-0.5 text-[10px]"
+                style={{color, borderColor: `${color}55`}}
               >
-                {def.name}
+                {def.name}{copies > 1 ? ` ×${copies}` : ''}
               </span>
             );
           })}

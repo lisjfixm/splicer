@@ -12,6 +12,7 @@ import {
   PLAYER,
   SLOWMO,
 } from './constants';
+import type {DifficultyId} from './constants';
 import {ENEMY_CATALOG} from './catalog';
 import {STAGE_CATALOG, stageAt} from './stages';
 import {applyPlugin, pluginDef, resolveModifiers, rollPluginChoices} from './plugins';
@@ -24,6 +25,40 @@ import type {
   OrbDrop,
   PipSlot,
 } from './types';
+
+/** 合法材質清單（對照 types.ts MaterialKind），存讀檔守門用。 */
+const VALID_MATERIALS: ReadonlySet<MaterialKind> = new Set([
+  '血肉',
+  '金屬',
+  '玻璃',
+  '木頭',
+  '布料',
+  '能量護盾',
+]);
+
+/** 合法難度 id 清單（對照 constants.ts DIFFICULTY）。 */
+const VALID_DIFFICULTIES: ReadonlySet<DifficultyId> = new Set(
+  Object.keys(DIFFICULTY) as DifficultyId[],
+);
+
+/** 判斷是否為目錄內合法敵人種類。 */
+function isValidEnemyKind(kind: unknown): kind is EnemyKind {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(ENEMY_CATALOG, kind);
+}
+
+/** 收斂非法材質為合法預設（布料）。 */
+function normalizeMaterial(value: unknown): MaterialKind {
+  return typeof value === 'string' && VALID_MATERIALS.has(value as MaterialKind)
+    ? (value as MaterialKind)
+    : '布料';
+}
+
+/** 收斂非法難度為預設 editor。 */
+function normalizeDifficulty(value: unknown): DifficultyId {
+  return typeof value === 'string' && VALID_DIFFICULTIES.has(value as DifficultyId)
+    ? (value as DifficultyId)
+    : 'editor';
+}
 
 /** 簡易可複種子隨機（mulberry32），確定性方便測試與重來。 */
 export function seededRandom(seed: number): () => number {
@@ -291,8 +326,8 @@ export function damageEnemy(
   return {killed: false, damage: finalDamage, crit};
 }
 
-/** 角度差歸一化到 [-π, π]。 */
-function angleDiff(a: number, b: number): number {
+/** 角度差歸一化到 [-π, π]（純函式，供命中錐判定與測試）。 */
+export function angleDiff(a: number, b: number): number {
   let d = a - b;
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
@@ -553,7 +588,7 @@ export function activateFrameSlow(state: GameState): boolean {
 
 /** 取得插件三選一候選（節點獎勵／結算彈窗）。 */
 export function rollChoices(state: GameState, rng: () => number = Math.random): string[] {
-  state.pendingChoices = rollPluginChoices(rng);
+  state.pendingChoices = rollPluginChoices(rng, new Set(state.plugins));
   return state.pendingChoices;
 }
 
@@ -742,7 +777,7 @@ export function updateStageProgress(state: GameState, rng: () => number = Math.r
     state.stageWave = 0;
     state.stageId = stageAt(state.stageIndex).id;
     spawnWave(state, state.stageIndex, 0);
-    state.pendingChoices = rollPluginChoices(rng);
+    state.pendingChoices = rollPluginChoices(rng, new Set(state.plugins));
     gainReel(state, 30);
     state.player.hp = Math.min(maxHp(state), state.player.hp + 20);
     return;
@@ -799,10 +834,11 @@ export function summarizeRun(state: GameState): RunSummary {
  * 舊存檔缺欄位時以初始值補齊（§4.1 數值不回退）。
  */
 export function normalizeSave(raw: unknown, seed?: number): GameState | null {
-  if (raw === null || typeof raw !== 'object') return null;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const input = raw as Partial<GameState>;
-  const difficulty = input.difficulty ?? 'editor';
+  const difficulty = normalizeDifficulty(input.difficulty);
   const base = createInitialGameState(seed ?? Number(input.seed ?? 1), difficulty);
+  base.difficulty = difficulty;
 
   if (typeof input.stageId === 'string' && input.stageId.trim()) base.stageId = input.stageId;
   base.seed = Number.isFinite(Number(input.seed)) ? Number(input.seed) : base.seed;
@@ -813,8 +849,18 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
   base.bossPhase = clampNumber(input.bossPhase, 0, 3, 0);
   base.boxOffice = Math.max(0, clampNumber(input.boxOffice, 0, 9999999, 0));
 
+  // 插件清單先還原，後續 HP 上限／音效球槽位才能套用正確修正值。
+  base.plugins = Array.isArray(input.plugins)
+    ? input.plugins.filter((p): p is string => typeof p === 'string' && !!pluginDef(p)).slice(0, 30)
+    : [];
+  if (Array.isArray(input.pendingChoices)) {
+    base.pendingChoices = input.pendingChoices
+      .filter((p): p is string => typeof p === 'string' && !!pluginDef(p))
+      .slice(0, 3);
+  }
+
   const player = input.player;
-  if (player && typeof player === 'object') {
+  if (player && typeof player === 'object' && !Array.isArray(player)) {
     base.player.hp = clampNumber(player.hp, 0, maxHp(base), base.player.hp);
     base.player.reel = clampNumber(player.reel, 0, PLAYER.MAX_REEL, base.player.reel);
     base.player.combo = clampNumber(player.combo, 0, 99, 0);
@@ -826,7 +872,7 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
     base.player.z = clampNumber(player.z, -999, 999, 0);
     base.player.facing = clampNumber(player.facing, -Math.PI * 2, Math.PI * 2, base.player.facing);
     base.player.slowmo = Math.max(0, clampNumber(player.slowmo, 0, 99, 0));
-    if (player.abilityCooldowns && typeof player.abilityCooldowns === 'object') {
+    if (player.abilityCooldowns && typeof player.abilityCooldowns === 'object' && !Array.isArray(player.abilityCooldowns)) {
       for (const key of Object.keys(base.player.abilityCooldowns) as AbilityId[]) {
         base.player.abilityCooldowns[key] = Math.max(
           0,
@@ -835,25 +881,34 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
       }
     }
   }
+  // 熱度等級依收斂後的熱度重算，避免舊存檔熱度與階段標記不一致。
+  base.heatTier = heatTier(base.player.heat).id;
 
   if (Array.isArray(input.enemies)) {
     base.enemies = input.enemies
-      .filter((e): e is EnemyState => !!e && typeof e === 'object' && typeof (e as EnemyState).kind === 'string')
-      .map((e) => ({
-        id: String(e.id),
-        kind: e.kind as EnemyKind,
-        hp: clampNumber(e.hp, 0, e.maxHp || 1, 0),
-        maxHp: Math.max(1, clampNumber(e.maxHp, 1, 99999, 1)),
-        material: e.material as MaterialKind,
-        frozen: Math.max(0, clampNumber(e.frozen, 0, 99, 0)),
-        fragile: Math.max(0, clampNumber(e.fragile, 0, 99, 0)),
-        silenced: Math.max(0, clampNumber(e.silenced, 0, 99, 0)),
-        attackCooldown: Math.max(0, clampNumber(e.attackCooldown, 0, 99, 0)),
-        windup: Math.max(0, clampNumber(e.windup, 0, 99, 0)),
-        x: clampNumber(e.x, -999, 999, 0),
-        z: clampNumber(e.z, -999, 999, 0),
-        alive: e.alive !== false,
-      }));
+      .filter(
+        (e): e is EnemyState =>
+          !!e && typeof e === 'object' && !Array.isArray(e) && isValidEnemyKind(e.kind),
+      )
+      .slice(0, GLOBAL.MAX_ENTITY_COUNT)
+      .map((e) => {
+        const maxHp = Math.max(1, clampNumber(e.maxHp, 1, 99999, 1));
+        return {
+          id: String(e.id),
+          kind: e.kind,
+          hp: clampNumber(e.hp, 0, maxHp, 0),
+          maxHp,
+          material: normalizeMaterial(e.material),
+          frozen: Math.max(0, clampNumber(e.frozen, 0, 99, 0)),
+          fragile: Math.max(0, clampNumber(e.fragile, 0, 99, 0)),
+          silenced: Math.max(0, clampNumber(e.silenced, 0, 99, 0)),
+          attackCooldown: Math.max(0, clampNumber(e.attackCooldown, 0, 99, 0)),
+          windup: Math.max(0, clampNumber(e.windup, 0, 99, 0)),
+          x: clampNumber(e.x, -999, 999, 0),
+          z: clampNumber(e.z, -999, 999, 0),
+          alive: e.alive !== false,
+        };
+      });
   }
 
   if (Array.isArray(input.heldOrbs)) {
@@ -866,6 +921,7 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
   if (Array.isArray(input.orbs)) {
     base.orbs = input.orbs
       .filter((o): o is OrbDrop => !!o && typeof o === 'object' && typeof (o as OrbDrop).orbId === 'string' && !!getOrbDef((o as OrbDrop).orbId))
+      .slice(0, GLOBAL.MAX_ENTITY_COUNT)
       .map((o) => ({
         id: String(o.id),
         orbId: o.orbId,
@@ -893,7 +949,12 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
 
   if (Array.isArray(input.pips)) {
     base.pips = input.pips
-      .filter((p): p is NonNullable<GameState['pips'][number]> => !!p && typeof p === 'object')
+      .filter(
+        (p): p is NonNullable<GameState['pips'][number]> =>
+          !!p &&
+          typeof p === 'object' &&
+          PIP_PREFABS.some((prefab) => prefab.id === String((p as PipSlot).prefabId)),
+      )
       .slice(0, GLOBAL.MAX_PIP_SLOTS)
       .map((p) => ({
         id: String(p.id ?? `pip_${p.slot}`),
@@ -906,20 +967,10 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
       }));
   }
 
-  base.plugins = Array.isArray(input.plugins)
-    ? input.plugins.filter((p): p is string => typeof p === 'string' && !!pluginDef(p)).slice(0, 30)
-    : [];
-
-  if (Array.isArray(input.pendingChoices)) {
-    base.pendingChoices = input.pendingChoices
-      .filter((p): p is string => typeof p === 'string' && !!pluginDef(p))
-      .slice(0, 3);
-  }
-
   base.kills = Math.max(0, clampNumber(input.kills, 0, 99999, 0));
   base.timeElapsed = Math.max(0, clampNumber(input.timeElapsed, 0, 99999, 0));
 
-  if (input.stats && typeof input.stats === 'object') {
+  if (input.stats && typeof input.stats === 'object' && !Array.isArray(input.stats)) {
     base.stats = {
       critHits: Math.max(0, clampNumber(input.stats.critHits, 0, 99999, 0)),
       maxCombo: Math.max(0, clampNumber(input.stats.maxCombo, 0, 99, 0)),
@@ -931,7 +982,11 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
   return base;
 }
 
-function clampNumber(v: unknown, min: number, max: number, fallback: number): number {
+/**
+ * 數值夾取守門：非數字、NaN、Infinity 一律回預設；合法值夾在 [min, max]。
+ * 純函式，供存讀檔收斂與測試。
+ */
+export function clampNumber(v: unknown, min: number, max: number, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
   return Math.min(max, Math.max(min, v));
 }

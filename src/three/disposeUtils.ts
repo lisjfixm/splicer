@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 const TEXTURE_KEYS = [
   'map',
+  'lightMap',
   'bumpMap',
   'normalMap',
   'roughnessMap',
@@ -11,6 +12,7 @@ const TEXTURE_KEYS = [
   'displacementMap',
   'alphaMap',
   'envMap',
+  'specularMap',
 ] as const;
 
 /** Dispose a material's textures once per sweep; shared GPU buffers released only first time. */

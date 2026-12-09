@@ -19,7 +19,7 @@ import {
   useOrbDesync,
 } from './game/simulation';
 import {stageAt} from './game/stages';
-import {pluginDef} from './game/plugins';
+import {pluginDef, resolveModifiers} from './game/plugins';
 import {ABILITIES, PLUGIN_RARITY} from './game/constants';
 import type {GameState} from './game/types';
 import {Hud} from './components/Hud';
@@ -59,6 +59,7 @@ export default function App() {
   stateRef.current = state;
   const floatSeq = useRef(0);
   const bannerTimer = useRef<number | null>(null);
+  const prevBossPhase = useRef(0);
 
   const pushFloat = useCallback((text: string, kind: FloatText['kind']) => {
     const id = ++floatSeq.current;
@@ -103,7 +104,10 @@ export default function App() {
       const res = performBasicAttack(next, sequence);
       if (res.enemyId) {
         stageRef.current?.flashEnemy(res.enemyId, res.crit);
-        audio.hit(res.crit);
+        const target = next.enemies.find((e) => e.id === res.enemyId);
+        if (target?.kind === 'boss') audio.bossHit();
+        else if (target?.kind === 'heavy' || target?.kind === 'sheriff') audio.hitHeavy();
+        else audio.hit(res.crit);
         pushFloat(res.crit ? `暴擊 ${res.damage}` : `${res.damage}`, res.crit ? 'crit' : 'hit');
       }
       setState(next);
@@ -124,6 +128,12 @@ export default function App() {
       tryPickupOrb(next); // 身邊音效球自動吸附
       setState(next);
       stageRef.current && syncStage(next);
+
+      // 插件移速修正接線；Boss 進階段咆哮
+      const mods = resolveModifiers(next);
+      stageRef.current?.setSpeedScale(1 + mods.moveSpeedBonus);
+      if (next.bossPhase > prevBossPhase.current) audio.bossRoar();
+      prevBossPhase.current = next.bossPhase;
 
       // 動態配樂強度：熱度 + 連擊驅動
       const mod = Math.min(1, next.player.heat / 6000 + next.player.combo / 50);
@@ -156,6 +166,7 @@ export default function App() {
     const affected = desync ? useOrbDesync(next, slot) : useOrb(next, slot);
     if (affected > 0) {
       audio.cast(orbId ?? 'orb');
+      if (desync) stageRef.current?.cueDesync();
       pushFloat(desync ? `脫拍命中 ${affected} 人` : `命中 ${affected} 人`, 'info');
     }
     setState(next);
@@ -181,6 +192,7 @@ export default function App() {
   const restart = useCallback(() => {
     const fresh = createInitialGameState((Date.now() % 100000) + 1);
     setState(fresh);
+    prevBossPhase.current = 0;
     stageRef.current?.setPlayerPosition(0, 4);
     syncStage(fresh);
     audio.ui();

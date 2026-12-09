@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/game/simulation.test.ts src/game/expansion.test.ts src/three/input.test.ts"
+    "test": "tsx --test src/game/simulation.test.ts src/game/expansion.test.ts src/game/plugins.test.ts src/game/quality.test.ts src/three/input.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

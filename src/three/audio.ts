@@ -139,10 +139,18 @@ class AudioEngine {
 
   // ---------- 擬音 ----------
 
-  /** 揮砍：金屬破風滑音。 */
+  /** 揮砍：金屬破風滑音（三段編號變體，尾段更沉更亮）。 */
   swing(): void {
+    this.swingStage(0);
+  }
+
+  /** 三段揮砍變體：第 1 段偏輕、第 2 段拉寬、第 3 段加重尾音。 */
+  swingStage(seq: 0 | 1 | 2): void {
     if (!this.ctx) return;
-    this.tone(320, this.now(), 0.12, 'sawtooth', 0.12, this.sfxBus, 120);
+    const base = seq === 2 ? 260 : seq === 1 ? 300 : 320;
+    const dur = seq === 2 ? 0.16 : 0.12;
+    this.tone(base, this.now(), dur, 'sawtooth', seq === 2 ? 0.15 : 0.12, this.sfxBus, 120);
+    if (seq === 2) this.noise(this.now(), 0.1, 0.08, 1200, this.sfxBus);
   }
 
   /** 命中：鈍擊；暴擊加強低頻與碎裂噪聲。 */
@@ -151,6 +159,41 @@ class AudioEngine {
     const t = this.now();
     this.tone(crit ? 160 : 200, t, 0.1, 'square', crit ? 0.22 : 0.14, this.sfxBus, 60);
     this.noise(t, crit ? 0.16 : 0.08, crit ? 0.18 : 0.1, 1800, this.sfxBus);
+  }
+
+  /** 重甲／金屬命中：更沉的鈍擊與低頻碎裂。 */
+  hitHeavy(): void {
+    if (!this.ctx) return;
+    const t = this.now();
+    this.tone(120, t, 0.14, 'square', 0.22, this.sfxBus, 50);
+    this.noise(t, 0.14, 0.16, 900, this.sfxBus);
+  }
+
+  /** Boss 受擊：加強低頻，區分一般小兵。 */
+  bossHit(): void {
+    if (!this.ctx) return;
+    const t = this.now();
+    this.tone(140, t, 0.14, 'square', 0.24, this.sfxBus, 55);
+    this.tone(90, t, 0.18, 'sawtooth', 0.16, this.sfxBus, 40);
+    this.noise(t, 0.18, 0.18, 1200, this.sfxBus);
+  }
+
+  /** Boss 咆哮／階段切換：低頻掃鳴 + 長噪。 */
+  bossRoar(): void {
+    if (!this.ctx) return;
+    const t = this.now();
+    this.tone(110, t, 0.5, 'sawtooth', 0.24, this.sfxBus, 55);
+    this.tone(70, t, 0.5, 'square', 0.18, this.sfxBus, 45);
+    this.noise(t, 0.45, 0.16, 500, this.sfxBus);
+  }
+
+  /** 脫拍出手：數位 glitch 雙音切片。 */
+  desync(): void {
+    if (!this.ctx) return;
+    const t = this.now();
+    this.tone(520, t, 0.05, 'square', 0.12, this.sfxBus, 260);
+    this.tone(390, t + 0.06, 0.05, 'square', 0.12, this.sfxBus, 620);
+    this.noise(t, 0.06, 0.1, 3600, this.sfxBus);
   }
 
   /** 衝刺：風聲掃過。 */
@@ -166,6 +209,15 @@ class AudioEngine {
     const t = this.now();
     this.tone(660, t, 0.08, 'sine', 0.14, this.sfxBus);
     this.tone(880, t + 0.07, 0.1, 'sine', 0.14, this.sfxBus);
+  }
+
+  /** 稀有／高分拾取：更高更亮的三音琶音。 */
+  pickupHigh(): void {
+    if (!this.ctx) return;
+    const t = this.now();
+    this.tone(660, t, 0.07, 'sine', 0.13, this.sfxBus);
+    this.tone(880, t + 0.06, 0.07, 'sine', 0.13, this.sfxBus);
+    this.tone(1174, t + 0.12, 0.1, 'sine', 0.12, this.sfxBus);
   }
 
   /** 投放音效球：依球種粗分，這裡用拋擲滑音 + 著地噪聲。 */

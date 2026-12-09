@@ -166,6 +166,7 @@ export function stepPlayerMove(
   state: PlayerMoveState,
   input: InputController,
   delta: number,
+  speedScale = 1,
 ): {attacked: boolean; dashed: boolean} {
   const raw = input.moveVector();
   const rawLen = Math.hypot(raw.x, raw.z);
@@ -186,7 +187,7 @@ export function stepPlayerMove(
     dashed = true;
   }
 
-  const speed = state.dashTimer > 0 ? PLAYER.DASH_SPEED : PLAYER.MOVE_SPEED;
+  const speed = state.dashTimer > 0 ? PLAYER.DASH_SPEED : PLAYER.MOVE_SPEED * Math.max(0.5, speedScale);
   if (hasMove) {
     // 把輸入向量旋轉到鏡頭座標系
     const a = input.camera.azimuth;

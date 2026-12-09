@@ -7,6 +7,7 @@ import {matPBR, neonSignTex} from './venueKit';
 import {FxPool} from './fx';
 import {audio} from './audio';
 import type {CloneState, EnemyState, EnemyKind, GameState, OrbDrop, PipSlot} from '../game/types';
+import {MELEE} from '../game/constants';
 
 /** 檢測當前瀏覽器是否能建立 WebGL 2 / 1 上下文。 */
 export function webglAvailable(): boolean {
@@ -47,16 +48,23 @@ interface EnemyView {
   flash: number; // 命中閃光計時
   mats: THREE.MeshStandardMaterial[];
   baseEmissive: number[];
+  frozen: number;
+  fragile: number;
+  silenced: number;
+  windup: number;
 }
 
 interface OrbView {
   id: string;
+  orbId: string;
   mesh: THREE.Mesh;
   x: number;
   z: number;
   ttl: number;
   phase: number;
   mat: THREE.MeshStandardMaterial;
+  /** 出生彈跳進度 0 → 1 */
+  birth: number;
 }
 
 interface CloneView {
@@ -89,6 +97,13 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
   return current + diff * Math.min(1, lambda * dt);
 }
 
+/** 出生彈跳曲線：0 → 1 的回彈 easeOutBack。 */
+function easeOutBack(t: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
 /**
  * 舞台控制器：場景渲染、相機、光影、角色掛載與玩家操作迴圈。
  * 鏡頭為第三人稱環繞跟隨：方位角/俯角/視距可由鍵盤、滑鼠滾輪或觸拖調整。
@@ -116,6 +131,13 @@ export class Stage {
   private decor: THREE.Group | null = null;
   /** 最近一次普攻事件時間戳（供 HUD／game 層訂閱）。 */
   public lastAttackAt = 0;
+
+  // 由 game 層狀態快取的視覺驅動值（規則判定仍在 game 層）
+  private lastCombo = 0;
+  private bossPhase = 0;
+  private slowmoOn = false;
+  /** 玩家移速倍率（來自插件修正值，預設 1）。 */
+  private speedScale = 1;
 
   /** 戰鬥回呼：普攻（含三段編號）／衝刺，由 React 層接線 game 邏輯。 */
   public onAttack: ((sequence: 0 | 1 | 2) => void) | null = null;
@@ -202,6 +224,10 @@ export class Stage {
           flash: 0,
           mats: handle.materials,
           baseEmissive: handle.materials.map((m) => m.emissive.getHex()),
+          frozen: e.frozen,
+          fragile: e.fragile,
+          silenced: e.silenced,
+          windup: e.windup,
         };
         this.enemies.set(e.id, view);
       }
@@ -209,6 +235,10 @@ export class Stage {
       view.x = e.x;
       view.z = e.z;
       view.targetAlive = e.alive;
+      view.frozen = e.frozen;
+      view.fragile = e.fragile;
+      view.silenced = e.silenced;
+      view.windup = e.windup;
     }
     for (const [id, view] of this.enemies) {
       if (!seen.has(id)) {
@@ -236,7 +266,7 @@ export class Stage {
         const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 1), mat);
         mesh.position.set(o.x, 0.6, o.z);
         this.scene.add(mesh);
-        view = {id: o.id, mesh, x: o.x, z: o.z, ttl: o.ttl, phase: Math.random() * Math.PI * 2, mat};
+        view = {id: o.id, orbId: o.orbId, mesh, x: o.x, z: o.z, ttl: o.ttl, phase: Math.random() * Math.PI * 2, mat, birth: 0};
         this.orbs.set(o.id, view);
       }
       view.x = o.x;
@@ -245,19 +275,32 @@ export class Stage {
     }
     for (const [id, view] of this.orbs) {
       if (!seen.has(id)) {
+        // 拾取／消散離場：於最後位置爆出粒子與光環，再釋放占位
+        if (this.fx) {
+          const color = orbColor(view.orbId);
+          this.fx.burst(view.x, 0.6, view.z, color, 10, 2.4);
+          this.fx.burstRing(view.x, 0.5, view.z, color, 0.9);
+        }
         disposeSceneRoot(view.mesh, this.scene);
         this.orbs.delete(id);
       }
     }
   }
 
-  /** 指定敵人播放一次命中閃光；暴擊以金色粒子呈現。 */
+  /** 指定敵人播放一次命中閃光；暴擊金色大團，普通命中紅／青小團，連擊層級放大粒子。 */
   flashEnemy(enemyId: string, crit = false): void {
     const view = this.enemies.get(enemyId);
     if (!view) return;
     view.flash = 1;
     if (this.fx) {
-      this.fx.burst(view.x, 1.1, view.z, crit ? 0xffd166 : 0xff5566, crit ? 18 : 10, crit ? 4 : 2.5);
+      const comboBonus = this.lastCombo >= 10 ? 4 : this.lastCombo >= 5 ? 2 : 0;
+      const count = (crit ? 18 : 10) + comboBonus;
+      const speed = (crit ? 4 : 2.5) + Math.min(1, this.lastCombo / 30);
+      // 暴擊金團；普通命中以紅為主，高連擊疊一團青色粒子
+      this.fx.burst(view.x, 1.1, view.z, crit ? 0xffd166 : 0xff5566, count, speed);
+      if (!crit && this.lastCombo >= 10) {
+        this.fx.burst(view.x, 1.1, view.z, 0x9be8ff, Math.ceil(count / 2), speed * 0.8);
+      }
     }
   }
 
@@ -324,6 +367,9 @@ export class Stage {
 
   /** 由 game 層狀態一次同步全部占位與場景點綴。 */
   syncFromState(state: GameState): void {
+    this.lastCombo = state.player.combo;
+    this.bossPhase = state.bossPhase;
+    this.slowmoOn = state.player.slowmo > 0;
     this.syncEnemies(state.enemies);
     this.syncOrbs(state.orbs);
     this.syncClones(state.clones);
@@ -442,12 +488,12 @@ export class Stage {
     const elapsed = this.timer.getElapsed();
 
     // 玩家操作 → 邏輯狀態
-    const {attacked, dashed} = stepPlayerMove(this.move, this.input, delta);
+    const {attacked, dashed} = stepPlayerMove(this.move, this.input, delta, this.speedScale);
     if (attacked) {
       this.lastAttackAt = elapsed;
       this.player?.swing?.();
-      audio.swing();
-      this.fx?.spawnSlash(this.move.x, 1.2, this.move.z, this.move.facing, false);
+      audio.swingStage(this.move.attackStage);
+      this.fx?.spawnSlash(this.move.x, 1.2, this.move.z, this.move.facing, false, this.move.attackStage, this.lastCombo);
       this.onAttack?.(this.move.attackStage);
     }
     if (dashed) {
@@ -470,12 +516,13 @@ export class Stage {
     this.updateClones(elapsed, delta);
     this.updatePips(elapsed, delta);
     this.fx?.update(delta);
+    this.updateAtmosphere(delta);
 
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   };
 
-  /** 敵人占位：貼合站位、面向玩家、命中閃光衰減、倒地動畫。 */
+  /** 敵人占位：貼合站位、面向玩家、命中閃光衰減、狀態染色、倒地動畫。 */
   private updateEnemies(elapsed: number, delta: number): void {
     for (const view of this.enemies.values()) {
       const g = view.handle.group;
@@ -504,21 +551,79 @@ export class Stage {
             m.emissiveIntensity = 0;
           }
         });
+      } else {
+        this.applyEnemyStatus(view, elapsed);
       }
 
       view.handle.update(elapsed, delta);
     }
   }
 
-  /** 音效球漂浮旋轉，將過期時淡出。 */
+  /** 敵人狀態染色：定身藍／易碎青脈動／靜音灰／前搖紅提示；Boss 氣場依階段切換。 */
+  private applyEnemyStatus(view: EnemyView, elapsed: number): void {
+    const alive = view.targetAlive;
+
+    const telegraph = view.handle.telegraph;
+    if (telegraph) telegraph.visible = alive && view.windup > 0;
+
+    const aura = view.handle.aura;
+    if (aura) {
+      const show = view.kind === 'boss' && this.bossPhase > 0;
+      aura.visible = show;
+      if (show) {
+        const phase = this.bossPhase;
+        const auraMat = aura.material as THREE.MeshStandardMaterial;
+        auraMat.opacity = phase === 3 ? 0.8 : phase === 2 ? 0.65 : 0.45;
+        auraMat.emissive.setHex(phase === 3 ? 0xff6a3a : 0xff3344);
+        aura.scale.setScalar(phase === 3 ? 1.2 : phase === 2 ? 1.1 : 1);
+      }
+    }
+
+    let tint: number | null = null;
+    let intensity = 0;
+    if (view.frozen > 0) {
+      tint = 0x3aa0ff;
+      intensity = 0.55;
+    } else if (view.fragile > 0) {
+      tint = 0xbfefff;
+      intensity = 0.35 + Math.sin(elapsed * 6) * 0.15;
+    } else if (view.silenced > 0) {
+      tint = 0x555a60;
+      intensity = 0.15;
+    } else if (view.windup > 0) {
+      tint = 0xff3344;
+      intensity = 0.5 + Math.sin(elapsed * 10) * 0.2;
+    }
+
+    view.mats.forEach((m, i) => {
+      if (tint !== null) {
+        m.emissive.setHex(tint);
+        m.emissiveIntensity = Math.max(0, intensity);
+      } else {
+        m.emissive.setHex(view.baseEmissive[i]);
+        m.emissiveIntensity = 0;
+      }
+    });
+  }
+
+  /** 音效球：出生彈跳、漂浮旋轉、近距脈衝加亮，過期淡出。 */
   private updateOrbs(elapsed: number, delta: number): void {
     for (const view of this.orbs.values()) {
+      view.birth = Math.min(1, view.birth + delta * 4);
       view.mesh.rotation.y += delta * 2.2;
       view.mesh.position.x = damp(view.mesh.position.x, view.x, 10, delta);
       view.mesh.position.z = damp(view.mesh.position.z, view.z, 10, delta);
       view.mesh.position.y = 0.6 + Math.sin(elapsed * 2 + view.phase) * 0.1;
       const fade = view.ttl < 2 ? Math.max(0, view.ttl / 2) : 1;
       view.mat.opacity = fade;
+
+      // 進入可拾取範圍：脈衝加亮（僅視覺，吸附規則在 game 層）
+      const dist = Math.hypot(view.x - this.move.x, view.z - this.move.z);
+      const near = dist < MELEE.PICKUP_RADIUS;
+      const pop = easeOutBack(view.birth);
+      const pulse = near ? 1 + Math.sin(elapsed * 8 + view.phase) * 0.12 : 1;
+      view.mesh.scale.setScalar(pop * pulse);
+      view.mat.emissiveIntensity = near ? 1.1 : 0.7;
     }
   }
 
@@ -541,6 +646,26 @@ export class Stage {
       view.mesh.rotation.y += delta * 1.5;
       view.mesh.position.y = 0.7 + Math.sin(elapsed * 2 + view.phase) * 0.12;
     }
+  }
+
+  /** 慢動作氛圍：背景／霧色偏冷藍、曝光略降，平緩過渡（僅 three 層可做到的氛圍）。 */
+  private updateAtmosphere(delta: number): void {
+    const bgTarget = new THREE.Color(this.slowmoOn ? 0x080d16 : 0x07090f);
+    const fogTarget = new THREE.Color(this.slowmoOn ? 0x0b1424 : 0x0a0e18);
+    const bg = this.scene.background as THREE.Color;
+    bg.lerp(bgTarget, Math.min(1, delta * 3));
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.lerp(fogTarget, Math.min(1, delta * 3));
+    }
+    const expTarget = this.slowmoOn ? 0.95 : 1.05;
+    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, expTarget, 3, delta);
+  }
+
+  /** 脫拍出手視覺提示：青色粒子 + 光環（由 App／能力觸發時呼叫）。 */
+  cueDesync(): void {
+    this.fx?.burst(this.move.x, 1.2, this.move.z, 0x7dd3fc, 14, 3.2);
+    this.fx?.burstRing(this.move.x, 0.5, this.move.z, 0x7dd3fc, 1.2);
+    audio.desync();
   }
 
   /** 第三人稱環繞跟隨：依方位角/俯角/視距定位，平滑貼著玩家。 */
@@ -569,6 +694,11 @@ export class Stage {
   /** 暴露給 React 觸控 UI：寫入搖桿向量。 */
   setTouchMove(x: number, z: number): void {
     this.input.setTouchMove(x, z);
+  }
+
+  /** 由 game 層插件修正值寫入玩家移速倍率（≥0.5）。 */
+  setSpeedScale(scale: number): void {
+    this.speedScale = Number.isFinite(scale) ? Math.max(0.5, scale) : 1;
   }
 
   /** 暴露給 React 觸控 UI：衝刺／普攻。 */
@@ -630,6 +760,7 @@ export class Stage {
     this.envTexture?.dispose();
     this.envTexture = null;
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
