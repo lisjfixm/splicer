@@ -68,7 +68,7 @@ export function Hud({state}: HudProps) {
         </div>
       </div>
 
-      {/* 底部：剪輯滾輪占位 + 素材槽 */}
+      {/* 底部：操作說明 + 剪輯滾輪占位 + 素材槽 */}
       <div className="flex items-end justify-between">
         <div className="flex gap-2">
           {state.heldOrbs.length === 0 && (
@@ -80,13 +80,18 @@ export function Hud({state}: HudProps) {
             </div>
           ))}
         </div>
-        <div className="pointer-events-auto flex gap-2">
-          <button className="hud-btn-press rounded-md border border-[#2c423b] bg-[#13201d] px-4 py-2 text-sm">
-            跳剪
-          </button>
-          <button className="hud-btn-press rounded-md border border-[#2c423b] bg-[#13201d] px-4 py-2 text-sm">
-            影分身
-          </button>
+        <div className="pointer-events-auto flex flex-col items-end gap-2">
+          <div className="flex gap-2">
+            <button className="hud-btn-press rounded-md border border-[#2c423b] bg-[#13201d] px-4 py-2 text-sm">
+              跳剪
+            </button>
+            <button className="hud-btn-press rounded-md border border-[#2c423b] bg-[#13201d] px-4 py-2 text-sm">
+              影分身
+            </button>
+          </div>
+          <span className="text-[11px] text-[#5e746c]">
+            WASD／方向鍵 移動　·　空白 衝刺　·　J／K 普攻
+          </span>
         </div>
       </div>
     </div>
