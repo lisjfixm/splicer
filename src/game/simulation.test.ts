@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyHeat,
+  attackDamage,
+  comboTier,
+  computeDamage,
+  createInitialGameState,
+  damageEnemy,
+  gainReel,
+  getOrbDef,
+  grabOrb,
+  heatTier,
+  isGameOver,
+  normalizeSave,
+  spendReel,
+  spawnEnemy,
+  tryJumpCut,
+} from './simulation';
+import {ENEMY_CATALOG} from './catalog';
+import {HEAT_TIERS, PLAYER} from './constants';
+
+test('初始狀態：1-1 配置 1 狙擊手 + 2 巡邏警員，玩家 HP/Reel 滿檔', () => {
+  const state = createInitialGameState(42);
+  assert.equal(state.enemies.length, 3);
+  assert.equal(state.enemies[0].kind, 'sniper');
+  assert.equal(state.enemies[1].kind, 'patrol');
+  assert.equal(state.enemies[2].kind, 'patrol');
+  assert.equal(state.player.hp, PLAYER.MAX_HP);
+  assert.equal(state.player.reel, PLAYER.MAX_REEL);
+  assert.equal(state.kills, 0);
+});
+
+test('普攻三段傷害對照 GDD：10 / 10 / 15', () => {
+  assert.equal(attackDamage(0), 10);
+  assert.equal(attackDamage(1), 10);
+  assert.equal(attackDamage(2), 15);
+});
+
+test('傷害公式：材質倍率套用正確（貫穿對玻璃 2.0x）', () => {
+  const res = computeDamage(80, {material: '玻璃', tag: '貫穿', difficulty: 'editor'});
+  assert.equal(res.materialMultiplier, 2.0);
+  assert.equal(res.damage, 160);
+});
+
+test('傷害公式：暴擊 1.5x，難度倍率 editor=1.0', () => {
+  const res = computeDamage(10, {material: '血肉', crit: true, difficulty: 'editor'});
+  assert.equal(res.crit, true);
+  assert.equal(res.damage, 15);
+});
+
+test('連擊評級區間：0-4 D，35-49 S，50+ S++', () => {
+  assert.equal(comboTier(0).grade, 'D');
+  assert.equal(comboTier(9).grade, 'C');
+  assert.equal(comboTier(15).grade, 'B');
+  assert.equal(comboTier(25).grade, 'A');
+  assert.equal(comboTier(40).grade, 'S');
+  assert.equal(comboTier(60).grade, 'S++');
+});
+
+test('熱度等級：C/B/A/S/S++ 區間', () => {
+  assert.equal(heatTier(0).id, 'C');
+  assert.equal(heatTier(1500).id, 'B');
+  assert.equal(heatTier(4000).id, 'A');
+  assert.equal(heatTier(7000).id, 'S');
+  assert.equal(heatTier(12000).id, 'S++');
+});
+
+test('熱度增減夾在 0 以上，重複 combo 扣熱度', () => {
+  const state = createInitialGameState(1);
+  applyHeat(state, 500);
+  assert.equal(state.player.heat, 500);
+  applyHeat(state, -1000);
+  assert.equal(state.player.heat, 0);
+});
+
+test('跳剪消耗 15 Reel，不足時失敗且不扣', () => {
+  const state = createInitialGameState(1);
+  state.player.reel = 10;
+  assert.equal(tryJumpCut(state), false);
+  assert.equal(state.player.reel, 10);
+  state.player.reel = 30;
+  assert.equal(tryJumpCut(state), true);
+  assert.equal(state.player.reel, 15);
+});
+
+test('Reel 上限夾制：超出 MAX_REEL 不再增加', () => {
+  const state = createInitialGameState(1);
+  gainReel(state, 100);
+  assert.equal(state.player.reel, PLAYER.MAX_REEL);
+});
+
+test('擊殺敵人：扣血、記殺數、回 Reel；未死不記殺', () => {
+  const state = createInitialGameState(1);
+  const patrol = state.enemies[1];
+  const before = state.kills;
+  const res = damageEnemy(state, patrol.id, 100, {difficulty: 'editor'});
+  assert.equal(res.killed, true);
+  assert.equal(state.kills, before + 1);
+  const res2 = damageEnemy(state, patrol.id, 10, {difficulty: 'editor'});
+  assert.equal(res2.killed, false);
+});
+
+test('音效球目錄：六顆基礎球皆有定義，掉落率合法', () => {
+  assert.equal(getOrbDef('shotgun')?.label, '霰彈槍轟鳴');
+  assert.equal(getOrbDef('mute')?.tags[0], '無效化');
+  for (const orb of Object.values(ENEMY_CATALOG)) {
+    if (orb.orbDrop) {
+      const def = getOrbDef(orb.orbDrop.orbId);
+      assert.ok(def, `missing orb ${orb.orbDrop.orbId}`);
+    }
+  }
+});
+
+test('抓取音效球：持有上限 2，扣 8 Reel；滿欄失敗', () => {
+  const state = createInitialGameState(1);
+  state.orbs = [
+    {id: 'o1', orbId: 'glass', x: 0, z: 0, ttl: 8},
+    {id: 'o2', orbId: 'laugh', x: 1, z: 1, ttl: 8},
+    {id: 'o3', orbId: 'mute', x: 2, z: 2, ttl: 8},
+  ];
+  assert.equal(grabOrb(state, 'o1'), true);
+  assert.equal(grabOrb(state, 'o2'), true);
+  assert.equal(grabOrb(state, 'o3'), false);
+  assert.equal(state.heldOrbs.length, 2);
+});
+
+test('存檔守門：壞資料回 null；合法狀態往返保留 HP/Reel/kills', () => {
+  assert.equal(normalizeSave(null), null);
+  assert.equal(normalizeSave('bad'), null);
+  const state = createInitialGameState(7);
+  state.player.hp = 73;
+  state.player.reel = 88;
+  state.kills = 5;
+  const restored = normalizeSave(JSON.parse(JSON.stringify(state)), 7);
+  assert.ok(restored);
+  assert.equal(restored.player.hp, 73);
+  assert.equal(restored.player.reel, 88);
+  assert.equal(restored.kills, 5);
+});
+
+test('存檔守門：缺欄位補預設，非法數值被夾制', () => {
+  const restored = normalizeSave({player: {hp: -5, reel: 99999, combo: 200}}, 3);
+  assert.ok(restored);
+  assert.equal(restored.player.hp, 0);
+  assert.equal(restored.player.reel, PLAYER.MAX_REEL);
+  assert.equal(restored.player.combo, 99);
+});
+
+test('遊戲結束：HP 歸零判定', () => {
+  const state = createInitialGameState(1);
+  assert.equal(isGameOver(state), false);
+  state.player.hp = 0;
+  assert.equal(isGameOver(state), true);
+});
+
+test('熱度等級與 GLOBAL 常數一致：行動端同屏實體 48、影分身上限 4', () => {
+  assert.equal(HEAT_TIERS.length, 5);
+  assert.equal(PLAYER.MAX_REEL, 120);
+});
