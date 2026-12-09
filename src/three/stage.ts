@@ -20,7 +20,7 @@ export function webglAvailable(): boolean {
 
 /**
  * 舞台控制器：場景渲染、相機、光影、角色掛載與玩家操作迴圈。
- * 目前載入第一幕 1-1 後巷；後續切場景時沿用此控制器更換 root。
+ * 鏡頭為第三人稱環繞跟隨：方位角/俯角/視距可由鍵盤、滑鼠滾輪或觸拖調整。
  */
 export class Stage {
   private renderer: THREE.WebGLRenderer;
@@ -38,6 +38,11 @@ export class Stage {
   private move: PlayerMoveState = createPlayerMoveState();
   /** 最近一次普攻事件時間戳（供 HUD／game 層訂閱）。 */
   public lastAttackAt = 0;
+
+  // 觸拖環視狀態
+  private dragging = false;
+  private lastPointer = {x: 0, y: 0};
+  private pinchDist = 0;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -59,6 +64,7 @@ export class Stage {
     this.camera.position.set(0, 3.4, 8.5);
     this.camera.lookAt(0, 1.2, -2);
 
+    this.bindPointer();
     this.mount();
     window.addEventListener('resize', this.onResize);
     this.loop();
@@ -88,6 +94,61 @@ export class Stage {
     this.dummies.push(patrolB);
   }
 
+  private bindPointer(): void {
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', this.onPointerDown);
+    el.addEventListener('pointermove', this.onPointerMove);
+    el.addEventListener('pointerup', this.onPointerUp);
+    el.addEventListener('pointercancel', this.onPointerUp);
+    el.addEventListener('wheel', this.onWheel, {passive: false});
+    el.addEventListener('touchstart', this.onTouchStart, {passive: false});
+    el.addEventListener('touchmove', this.onTouchMove, {passive: false});
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.dragging = true;
+    this.lastPointer = {x: e.clientX, y: e.clientY};
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.dragging) return;
+    const dx = e.clientX - this.lastPointer.x;
+    const dy = e.clientY - this.lastPointer.y;
+    this.lastPointer = {x: e.clientX, y: e.clientY};
+    this.input.rotateCamera(dx * 0.008, dy * 0.005);
+  };
+
+  private onPointerUp = (): void => {
+    this.dragging = false;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.input.zoomCamera(this.input.camera.distance + e.deltaY * 0.01);
+  };
+
+  private onTouchStart = (e: TouchEvent): void => {
+    if (e.touches.length === 2) {
+      this.pinchDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      );
+    }
+  };
+
+  private onTouchMove = (e: TouchEvent): void => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      );
+      const delta = this.pinchDist - dist;
+      this.input.zoomCamera(this.input.camera.distance + delta * 0.02);
+      this.pinchDist = dist;
+    }
+  };
+
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
@@ -114,11 +175,18 @@ export class Stage {
     this.renderer.render(this.scene, this.camera);
   };
 
-  /** 第三人稱微跟隨鏡頭：固定後仰角，平滑貼著玩家。 */
+  /** 第三人稱環繞跟隨：依方位角/俯角/視距定位，平滑貼著玩家。 */
   private updateCamera(): void {
+    const {azimuth, polar, distance} = this.input.camera;
     const target = new THREE.Vector3(this.move.x, 1.2, this.move.z);
-    const camPos = new THREE.Vector3(this.move.x, 3.4, this.move.z + 8.5);
-    this.camera.position.lerp(camPos, 1 - Math.pow(0.001, 1 / 60));
+
+    // 球座標 → 相機位置（azimuth=0 在玩家正後方 +Z）
+    const x = target.x + distance * Math.sin(polar) * Math.sin(azimuth);
+    const y = target.y + distance * Math.cos(polar);
+    const z = target.z + distance * Math.sin(polar) * Math.cos(azimuth);
+    const desired = new THREE.Vector3(x, y, z);
+
+    this.camera.position.lerp(desired, 1 - Math.pow(0.002, 1 / 60));
     this.camera.lookAt(target);
   }
 
@@ -130,6 +198,20 @@ export class Stage {
     this.renderer.setSize(w, h);
   };
 
+  /** 暴露給 React 觸控 UI：寫入搖桿向量。 */
+  setTouchMove(x: number, z: number): void {
+    this.input.setTouchMove(x, z);
+  }
+
+  /** 暴露給 React 觸控 UI：衝刺／普攻。 */
+  queueDash(): void {
+    this.input.queueDash();
+  }
+
+  queueAttack(): void {
+    this.input.queueAttack();
+  }
+
   /** 玩家站位（後續接 game 層狀態同步時更新）。 */
   setPlayerPosition(x: number, z: number): void {
     this.move.x = x;
@@ -140,6 +222,14 @@ export class Stage {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
+    const el = this.renderer.domElement;
+    el.removeEventListener('pointerdown', this.onPointerDown);
+    el.removeEventListener('pointermove', this.onPointerMove);
+    el.removeEventListener('pointerup', this.onPointerUp);
+    el.removeEventListener('pointercancel', this.onPointerUp);
+    el.removeEventListener('wheel', this.onWheel);
+    el.removeEventListener('touchstart', this.onTouchStart);
+    el.removeEventListener('touchmove', this.onTouchMove);
     this.input.dispose();
     if (this.alley) {
       disposeSceneRoot(this.alley.root, this.scene);

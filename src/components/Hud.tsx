@@ -90,7 +90,7 @@ export function Hud({state}: HudProps) {
             </button>
           </div>
           <span className="text-[11px] text-[#5e746c]">
-            WASD／方向鍵 移動　·　空白 衝刺　·　J／K 普攻
+            鍵盤 WASD 移動 · 空白衝刺 · J/K 普攻 · Q/E 環視　｜　觸控：左搖桿移動 · 拖曳畫面轉鏡頭
           </span>
         </div>
       </div>

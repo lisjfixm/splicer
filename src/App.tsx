@@ -1,8 +1,9 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {Stage, webglAvailable} from './three/stage';
 import {createInitialGameState} from './game/simulation';
 import type {GameState} from './game/types';
 import {Hud} from './components/Hud';
+import {Joystick} from './components/Joystick';
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -35,6 +36,10 @@ export default function App() {
     };
   }, []);
 
+  const handleJoystick = useCallback((x: number, z: number) => {
+    stageRef.current?.setTouchMove(x, z);
+  }, []);
+
   if (glError) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[#07090f] p-8">
@@ -50,6 +55,26 @@ export default function App() {
     <div className="relative h-full w-full">
       <div ref={containerRef} className="absolute inset-0" />
       <Hud state={state} />
+
+      {/* 行動端／觸控：左搖桿，右戰鬥按鈕 */}
+      <div className="absolute bottom-6 left-5 md:bottom-8 md:left-8">
+        <Joystick onChange={handleJoystick} />
+      </div>
+      <div className="absolute bottom-8 right-5 flex flex-col items-end gap-3 md:bottom-10 md:right-8">
+        <button
+          className="touch-none select-none rounded-full border border-[#2c423b] bg-[#13201d]/80 px-5 py-3 text-sm font-semibold text-[#eef5f2] active:bg-[#1d332c]"
+          onPointerDown={() => stageRef.current?.queueDash()}
+        >
+          衝刺
+        </button>
+        <button
+          className="touch-none select-none rounded-full border border-[#3f6b5c] bg-[#34d399]/20 px-6 py-4 text-base font-bold text-[#eef5f2] active:bg-[#34d399]/40"
+          onPointerDown={() => stageRef.current?.queueAttack()}
+        >
+          普攻
+        </button>
+      </div>
+
       <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 text-center">
         <span className="text-[11px] tracking-[0.3em] text-[#5e746c]">SPLICER · 第一幕《九龍火線》· 1-1 後巷</span>
       </div>

@@ -1,18 +1,41 @@
 import {PLAYER} from '../game/constants';
 
+/** 鏡頭俯角合法區間（弧度）。 */
+export const CAMERA_POLAR = {min: 0.25, max: Math.PI / 2.05} as const;
+/** 鏡頭視距合法區間（公尺）。 */
+export const CAMERA_DISTANCE = {min: 3.5, max: 13} as const;
+
+/** 限制俯角到合法區間（純函式，方便測試）。 */
+export function clampPolar(polar: number): number {
+  return Math.max(CAMERA_POLAR.min, Math.min(CAMERA_POLAR.max, polar));
+}
+
+/** 限制視距到合法區間（純函式，方便測試）。 */
+export function clampDistance(distance: number): number {
+  return Math.max(CAMERA_DISTANCE.min, Math.min(CAMERA_DISTANCE.max, distance));
+}
+
 /**
- * 鍵盤輸入狀態與行動端觸控位預留。
- * 座標約定：向前 = -Z，向右 = +X；鏡頭固定在玩家後方偏上。
+ * 輸入控制器：鍵盤 + 行動端觸控搖桿 + 鏡頭環視狀態。
+ * 座標約定：世界向前 = -Z，向右 = +X；鏡頭方位角 azimuth 繞 Y 軸。
  */
 export class InputController {
   private keys = new Set<string>();
-  /** 觸控虛擬搖桿向量（-1..1），行動端後續接 UI 時寫入。 */
+  /** 觸控虛擬搖桿向量（-1..1），由行動端 UI 寫入。 */
   public touchMove = {x: 0, z: 0};
   /** 本幀觸發的衝刺／普攻，由消費方讀取後清掉。 */
   private dashQueued = false;
   private attackQueued = false;
 
+  /** 鏡頭狀態：方位角（環繞玩家）與俯角、視距。 */
+  public camera = {
+    azimuth: 0, // 0 = 玩家正後方
+    polar: Math.PI / 3.2, // 俯角，越大越平
+    distance: 8.5,
+  };
+
   constructor() {
+    if (typeof window === 'undefined') return;
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
@@ -20,12 +43,15 @@ export class InputController {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase();
-    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'j', 'k'].includes(k)) {
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'j', 'k', 'q', 'e'].includes(k)) {
       e.preventDefault();
     }
     this.keys.add(k);
     if (k === ' ') this.dashQueued = true;
     if (k === 'j' || k === 'k') this.attackQueued = true;
+    // 鍵盤環視：Q / E 轉鏡頭
+    if (k === 'q') this.camera.azimuth -= 0.12;
+    if (k === 'e') this.camera.azimuth += 0.12;
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -36,7 +62,34 @@ export class InputController {
     this.keys.clear();
   };
 
-  /** 移動輸入向量（已歸一化，避免斜向加速）。 */
+  /** 行動端 UI 寫入搖桿向量。 */
+  setTouchMove(x: number, z: number): void {
+    this.touchMove.x = x;
+    this.touchMove.z = z;
+  }
+
+  /** 觸控觸發衝刺。 */
+  queueDash(): void {
+    this.dashQueued = true;
+  }
+
+  /** 觸控觸發普攻。 */
+  queueAttack(): void {
+    this.attackQueued = true;
+  }
+
+  /** 鏡頭環視增量（拖曳用）。 */
+  rotateCamera(dAzimuth: number, dPolar: number): void {
+    this.camera.azimuth += dAzimuth;
+    this.camera.polar = clampPolar(this.camera.polar + dPolar);
+  }
+
+  /** 鏡頭視距縮放（滾輪／捏合）。 */
+  zoomCamera(distance: number): void {
+    this.camera.distance = clampDistance(distance);
+  }
+
+  /** 移動輸入向量（消費端再歸一化）。 */
   moveVector(): {x: number; z: number} {
     let x = 0;
     let z = 0;
@@ -47,12 +100,6 @@ export class InputController {
 
     x += this.touchMove.x;
     z += this.touchMove.z;
-
-    const len = Math.hypot(x, z);
-    if (len > 0) {
-      x /= len;
-      z /= len;
-    }
     return {x, z};
   }
 
@@ -75,6 +122,7 @@ export class InputController {
   }
 
   dispose(): void {
+    if (typeof window === 'undefined') return;
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
@@ -86,9 +134,9 @@ export interface PlayerMoveState {
   x: number;
   z: number;
   facing: number;
-  dashTimer: number; // 剩餘衝刺秒數
+  dashTimer: number;
   dashCooldown: number;
-  attackTimer: number; // 普攻連段冷卻
+  attackTimer: number;
   attackStage: 0 | 1 | 2;
   moving: boolean;
 }
@@ -112,7 +160,7 @@ const BOUND_Z_MAX = 8.4;
 
 /**
  * 依輸入與物理常數更新玩家位置／朝向／衝刺／普攻節奏。
- * 回傳本幀是否打出普攻（供 game 層／特效接線）。
+ * 移動向量依鏡頭方位旋轉，使「向前」永遠對準鏡頭前方。
  */
 export function stepPlayerMove(
   state: PlayerMoveState,
@@ -138,10 +186,15 @@ export function stepPlayerMove(
 
   const speed = state.dashTimer > 0 ? PLAYER.DASH_SPEED : PLAYER.MOVE_SPEED;
   if (hasMove) {
-    state.x += move.x * speed * delta;
-    state.z += move.z * speed * delta;
-    // 朝向平滑轉向移動方向
-    const target = Math.atan2(move.x, move.z);
+    // 把輸入向量旋轉到鏡頭座標系
+    const a = input.camera.azimuth;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const worldX = move.x * cos - move.z * sin;
+    const worldZ = move.x * sin + move.z * cos;
+    state.x += worldX * speed * delta;
+    state.z += worldZ * speed * delta;
+    const target = Math.atan2(worldX, worldZ);
     state.facing = dampAngle(state.facing, target, 12, delta);
   }
 
