@@ -3,6 +3,8 @@ import {buildAlleyScene, type AlleySceneHandle} from './alleyScene';
 import {buildDummy, buildPlayer, type ActorHandle} from './actors';
 import {disposeSceneRoot} from './disposeUtils';
 import {createPlayerMoveState, InputController, stepPlayerMove, type PlayerMoveState} from './input';
+import {matPBR} from './venueKit';
+import type {EnemyState, EnemyKind, OrbDrop} from '../game/types';
 
 /** 檢測當前瀏覽器是否能建立 WebGL 2 / 1 上下文。 */
 export function webglAvailable(): boolean {
@@ -18,9 +20,58 @@ export function webglAvailable(): boolean {
   }
 }
 
+/** 音效球配色（依 §5.1 球種）。 */
+const ORB_COLORS: Record<string, number> = {
+  shotgun: 0xffb020,
+  brake: 0x6ec6ff,
+  glass: 0xbfefff,
+  laugh: 0xff8ad1,
+  nuke: 0xff5533,
+  mute: 0x9aa0a6,
+};
+
+function orbColor(orbId: string): number {
+  return ORB_COLORS[orbId] ?? 0x34d399;
+}
+
+interface EnemyView {
+  id: string;
+  kind: EnemyKind;
+  handle: ActorHandle;
+  x: number;
+  z: number;
+  targetAlive: boolean;
+  death: number; // 0 站立 → 1 倒地
+  flash: number; // 命中閃光計時
+  mats: THREE.MeshStandardMaterial[];
+  baseEmissive: number[];
+}
+
+interface OrbView {
+  id: string;
+  mesh: THREE.Mesh;
+  x: number;
+  z: number;
+  ttl: number;
+  phase: number;
+  mat: THREE.MeshStandardMaterial;
+}
+
+function damp(current: number, target: number, lambda: number, dt: number): number {
+  return current + (target - current) * Math.min(1, lambda * dt);
+}
+
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * Math.min(1, lambda * dt);
+}
+
 /**
  * 舞台控制器：場景渲染、相機、光影、角色掛載與玩家操作迴圈。
  * 鏡頭為第三人稱環繞跟隨：方位角/俯角/視距可由鍵盤、滑鼠滾輪或觸拖調整。
+ * 敵人與音效球占位由 game 層狀態透過 syncEnemies / syncOrbs 同步進來。
  */
 export class Stage {
   private renderer: THREE.WebGLRenderer;
@@ -28,16 +79,22 @@ export class Stage {
   private camera: THREE.PerspectiveCamera;
   private alley: AlleySceneHandle | null = null;
   private player: ActorHandle | null = null;
-  private dummies: ActorHandle[] = [];
+  private enemies = new Map<string, EnemyView>();
+  private orbs = new Map<string, OrbView>();
   private timer = new THREE.Timer();
   private raf = 0;
   private container: HTMLElement;
   private disposed = false;
+  private envTexture: THREE.Texture | null = null;
 
   private input = new InputController();
   private move: PlayerMoveState = createPlayerMoveState();
   /** 最近一次普攻事件時間戳（供 HUD／game 層訂閱）。 */
   public lastAttackAt = 0;
+
+  /** 戰鬥回呼：普攻（含三段編號）／衝刺，由 React 層接線 game 邏輯。 */
+  public onAttack: ((sequence: 0 | 1 | 2) => void) | null = null;
+  public onDash: (() => void) | null = null;
 
   // 觸拖環視狀態
   private dragging = false;
@@ -84,6 +141,7 @@ export class Stage {
     envScene.add(warm);
     const envTex = pmrem.fromScene(envScene, 0.04).texture;
     this.scene.environment = envTex;
+    this.envTexture = envTex;
     pmrem.dispose();
   }
 
@@ -93,22 +151,82 @@ export class Stage {
     this.player = buildPlayer();
     this.player.group.position.set(this.move.x, 0, this.move.z);
     this.scene.add(this.player.group);
+  }
 
-    // 場景占位：1 狙擊手（遠端高台）＋2 巡邏警員（後巷）
-    const sniper = buildDummy('sniper');
-    sniper.group.position.set(6, 0, -8);
-    this.scene.add(sniper.group);
-    this.dummies.push(sniper);
+  /** 依 game 層敵人狀態重建／更新占位假人（新增補建、消失移除）。 */
+  syncEnemies(enemies: EnemyState[]): void {
+    const seen = new Set<string>();
+    for (const e of enemies) {
+      seen.add(e.id);
+      let view = this.enemies.get(e.id);
+      if (!view) {
+        const handle = buildDummy(e.kind);
+        handle.group.position.set(e.x, 0, e.z);
+        this.scene.add(handle.group);
+        view = {
+          id: e.id,
+          kind: e.kind,
+          handle,
+          x: e.x,
+          z: e.z,
+          targetAlive: e.alive,
+          death: e.alive ? 0 : 1,
+          flash: 0,
+          mats: handle.materials,
+          baseEmissive: handle.materials.map((m) => m.emissive.getHex()),
+        };
+        this.enemies.set(e.id, view);
+      }
+      view.kind = e.kind;
+      view.x = e.x;
+      view.z = e.z;
+      view.targetAlive = e.alive;
+    }
+    for (const [id, view] of this.enemies) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.handle.group, this.scene);
+        this.enemies.delete(id);
+      }
+    }
+  }
 
-    const patrolA = buildDummy('cop');
-    patrolA.group.position.set(-3, 0, -3);
-    this.scene.add(patrolA.group);
-    this.dummies.push(patrolA);
+  /** 依 game 層音效球狀態重建／更新漂浮占位球。 */
+  syncOrbs(orbs: OrbDrop[]): void {
+    const seen = new Set<string>();
+    for (const o of orbs) {
+      seen.add(o.id);
+      let view = this.orbs.get(o.id);
+      if (!view) {
+        const mat = matPBR({
+          color: orbColor(o.orbId),
+          emissive: orbColor(o.orbId),
+          emissiveIntensity: 0.7,
+          roughness: 0.3,
+          metalness: 0.1,
+        });
+        mat.transparent = true;
+        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 1), mat);
+        mesh.position.set(o.x, 0.6, o.z);
+        this.scene.add(mesh);
+        view = {id: o.id, mesh, x: o.x, z: o.z, ttl: o.ttl, phase: Math.random() * Math.PI * 2, mat};
+        this.orbs.set(o.id, view);
+      }
+      view.x = o.x;
+      view.z = o.z;
+      view.ttl = o.ttl;
+    }
+    for (const [id, view] of this.orbs) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.mesh, this.scene);
+        this.orbs.delete(id);
+      }
+    }
+  }
 
-    const patrolB = buildDummy('cop');
-    patrolB.group.position.set(3, 0, -4);
-    this.scene.add(patrolB.group);
-    this.dummies.push(patrolB);
+  /** 指定敵人播放一次命中閃光。 */
+  flashEnemy(enemyId: string): void {
+    const view = this.enemies.get(enemyId);
+    if (view) view.flash = 1;
   }
 
   private bindPointer(): void {
@@ -174,8 +292,13 @@ export class Stage {
     const elapsed = this.timer.getElapsed();
 
     // 玩家操作 → 邏輯狀態
-    const {attacked} = stepPlayerMove(this.move, this.input, delta);
-    if (attacked) this.lastAttackAt = elapsed;
+    const {attacked, dashed} = stepPlayerMove(this.move, this.input, delta);
+    if (attacked) {
+      this.lastAttackAt = elapsed;
+      this.player?.swing?.();
+      this.onAttack?.(this.move.attackStage);
+    }
+    if (dashed) this.onDash?.();
 
     // 同步到場景角色
     if (this.player) {
@@ -186,12 +309,60 @@ export class Stage {
     }
 
     this.alley?.update(elapsed, delta);
-    this.player?.update(elapsed);
-    for (const d of this.dummies) d.update(elapsed);
+    this.player?.update(elapsed, delta);
+    this.updateEnemies(elapsed, delta);
+    this.updateOrbs(elapsed, delta);
 
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   };
+
+  /** 敵人占位：貼合站位、面向玩家、命中閃光衰減、倒地動畫。 */
+  private updateEnemies(elapsed: number, delta: number): void {
+    for (const view of this.enemies.values()) {
+      const g = view.handle.group;
+      const targetDeath = view.targetAlive ? 0 : 1;
+      view.death += (targetDeath - view.death) * Math.min(1, delta * 2.4);
+
+      g.position.x = damp(g.position.x, view.x, 10, delta);
+      g.position.z = damp(g.position.z, view.z, 10, delta);
+      g.position.y = -view.death * 0.35;
+      g.rotation.x = -view.death * 1.25;
+
+      if (view.targetAlive) {
+        const ang = Math.atan2(this.move.x - view.x, this.move.z - view.z);
+        g.rotation.y = dampAngle(g.rotation.y, ang, 10, delta);
+      }
+
+      if (view.flash > 0) {
+        view.flash = Math.max(0, view.flash - delta * 3.5);
+        const k = view.flash;
+        view.mats.forEach((m, i) => {
+          if (k > 0) {
+            m.emissive.setHex(0xff3344);
+            m.emissiveIntensity = k * 0.9;
+          } else {
+            m.emissive.setHex(view.baseEmissive[i]);
+            m.emissiveIntensity = 0;
+          }
+        });
+      }
+
+      view.handle.update(elapsed, delta);
+    }
+  }
+
+  /** 音效球漂浮旋轉，將過期時淡出。 */
+  private updateOrbs(elapsed: number, delta: number): void {
+    for (const view of this.orbs.values()) {
+      view.mesh.rotation.y += delta * 2.2;
+      view.mesh.position.x = damp(view.mesh.position.x, view.x, 10, delta);
+      view.mesh.position.z = damp(view.mesh.position.z, view.z, 10, delta);
+      view.mesh.position.y = 0.6 + Math.sin(elapsed * 2 + view.phase) * 0.1;
+      const fade = view.ttl < 2 ? Math.max(0, view.ttl / 2) : 1;
+      view.mat.opacity = fade;
+    }
+  }
 
   /** 第三人稱環繞跟隨：依方位角/俯角/視距定位，平滑貼著玩家。 */
   private updateCamera(): void {
@@ -236,6 +407,11 @@ export class Stage {
     this.move.z = z;
   }
 
+  /** 目前玩家站位與朝向（game 層回寫用）。 */
+  readPlayer(): {x: number; z: number; facing: number} {
+    return {x: this.move.x, z: this.move.z, facing: this.move.facing};
+  }
+
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
@@ -249,14 +425,21 @@ export class Stage {
     el.removeEventListener('touchstart', this.onTouchStart);
     el.removeEventListener('touchmove', this.onTouchMove);
     this.input.dispose();
+
+    for (const view of this.enemies.values()) disposeSceneRoot(view.handle.group, this.scene);
+    this.enemies.clear();
+    for (const view of this.orbs.values()) disposeSceneRoot(view.mesh, this.scene);
+    this.orbs.clear();
+
     if (this.alley) {
       disposeSceneRoot(this.alley.root, this.scene);
       this.alley = null;
     }
-    for (const d of this.dummies) disposeSceneRoot(d.group, this.scene);
-    this.dummies = [];
     if (this.player) disposeSceneRoot(this.player.group, this.scene);
     this.player = null;
+
+    this.envTexture?.dispose();
+    this.envTexture = null;
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

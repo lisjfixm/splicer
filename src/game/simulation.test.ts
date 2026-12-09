@@ -7,15 +7,21 @@ import {
   computeDamage,
   createInitialGameState,
   damageEnemy,
+  damagePlayer,
   gainReel,
   getOrbDef,
   grabOrb,
   heatTier,
   isGameOver,
   normalizeSave,
+  performBasicAttack,
+  rollOrbDrop,
   spendReel,
   spawnEnemy,
+  stepGameState,
   tryJumpCut,
+  tryPickupOrb,
+  useOrb,
 } from './simulation';
 import {ENEMY_CATALOG} from './catalog';
 import {HEAT_TIERS, PLAYER} from './constants';
@@ -157,4 +163,132 @@ test('遊戲結束：HP 歸零判定', () => {
 test('熱度等級與 GLOBAL 常數一致：行動端同屏實體 48、影分身上限 4', () => {
   assert.equal(HEAT_TIERS.length, 5);
   assert.equal(PLAYER.MAX_REEL, 120);
+});
+
+test('連擊窗口歸零後降層：comboTimer 歸零 combo 清掉', () => {
+  const state = createInitialGameState(1);
+  state.player.combo = 6;
+  state.player.comboTimer = 1.0;
+  stepGameState(state, 1.2);
+  assert.equal(state.player.combo, 0);
+  assert.equal(state.player.comboTimer, 0);
+});
+
+test('普攻命中面前最近敵人：連擊續層、回復 Reel、累加熱度', () => {
+  const state = createInitialGameState(1);
+  state.player.reel = 60;
+  const target = state.enemies[1];
+  target.x = 0;
+  target.z = 1.5;
+  state.player.facing = 0;
+  const res = performBasicAttack(state, 0, () => 0.99);
+  assert.equal(res.hit, true);
+  assert.equal(res.enemyId, target.id);
+  assert.equal(res.combo, 1);
+  assert.ok(state.player.reel > 60);
+  assert.ok(state.player.heat > 0);
+  assert.ok(target.hp < target.maxHp);
+});
+
+test('命中錐外的敵人不被普攻打中', () => {
+  const state = createInitialGameState(1);
+  const side = state.enemies[1];
+  side.x = 3;
+  side.z = 0;
+  state.player.facing = 0;
+  const before = side.hp;
+  const res = performBasicAttack(state, 0, () => 0.99);
+  assert.equal(res.hit, false);
+  assert.equal(side.hp, before);
+});
+
+test('擊殺後依機率掉落音效球，TTL 為 §5.2 八秒', () => {
+  const state = createInitialGameState(1);
+  const sheriff = spawnEnemy('sheriff', 'editor', 0, 1.5);
+  state.enemies.push(sheriff);
+  rollOrbDrop(state, sheriff, () => 0); // 必定低於 chance
+  assert.equal(state.orbs.length, 1);
+  assert.equal(state.orbs[0].orbId, 'shotgun');
+  assert.ok(state.orbs[0].ttl > 0);
+});
+
+test('身邊音效球可吸附拾取，受持有上限約束', () => {
+  const state = createInitialGameState(1);
+  state.orbs = [{id: 'o1', orbId: 'glass', x: 0.8, z: 0.2, ttl: 8}];
+  assert.equal(tryPickupOrb(state), true);
+  assert.equal(state.heldOrbs.length, 1);
+  assert.equal(state.orbs.length, 0);
+});
+
+test('投放定身音效球：範圍內敵人被定身，槽位消耗', () => {
+  const state = createInitialGameState(1);
+  state.heldOrbs = ['brake'];
+  const target = state.enemies[1];
+  target.x = 1.5;
+  target.z = 0;
+  const affected = useOrb(state, 0);
+  assert.equal(affected, 1);
+  assert.ok(target.frozen > 0);
+  assert.equal(state.heldOrbs.length, 0);
+});
+
+test('玩家受擊扣血並進入無敵幀，無敵內再次受擊免傷', () => {
+  const state = createInitialGameState(1);
+  const first = damagePlayer(state, 20);
+  assert.equal(first.damaged, true);
+  assert.equal(state.player.hp, 80);
+  assert.ok(state.player.invuln > 0);
+  const second = damagePlayer(state, 20);
+  assert.equal(second.damaged, false);
+  assert.equal(state.player.hp, 80);
+});
+
+test('敵人逼近玩家：距離縮短；近身接觸造成傷害並進入冷卻', () => {
+  const state = createInitialGameState(1);
+  const enemy = state.enemies[1];
+  enemy.x = 3;
+  enemy.z = 0;
+  state.player.x = 0;
+  state.player.z = 0;
+  const hpBefore = state.player.hp;
+  stepGameState(state, 1.0);
+  assert.ok(Math.hypot(enemy.x, enemy.z) < 3); // 逼近
+  for (let i = 0; i < 10; i++) stepGameState(state, 0.2);
+  assert.ok(state.player.hp < hpBefore);
+  assert.ok(enemy.attackCooldown > 0);
+});
+
+test('敵人追趕不會穿出場景邊界', () => {
+  const state = createInitialGameState(1);
+  const enemy = state.enemies[1];
+  enemy.x = -6;
+  enemy.z = -8;
+  state.player.x = -6;
+  state.player.z = 8;
+  for (let i = 0; i < 60; i++) stepGameState(state, 0.1);
+  assert.ok(enemy.x >= -6.4 - 1e-6 && enemy.x <= 6.4 + 1e-6);
+  assert.ok(enemy.z >= -8.4 - 1e-6 && enemy.z <= 8.4 + 1e-6);
+});
+
+test('定身敵人不會移動也不會出手', () => {
+  const state = createInitialGameState(1);
+  const enemy = state.enemies[1];
+  enemy.x = 3;
+  enemy.z = 0;
+  enemy.frozen = 2;
+  stepGameState(state, 1.0);
+  assert.equal(enemy.x, 3);
+  assert.equal(state.player.hp, PLAYER.MAX_HP);
+});
+
+test('存檔守門：往返保留持有音效球、場上音效球與連擊數', () => {
+  const state = createInitialGameState(7);
+  state.heldOrbs = ['glass'];
+  state.orbs = [{id: 'o1', orbId: 'laugh', x: 1, z: 2, ttl: 5}];
+  state.player.combo = 7;
+  const restored = normalizeSave(JSON.parse(JSON.stringify(state)), 7);
+  assert.ok(restored);
+  assert.deepEqual(restored.heldOrbs, ['glass']);
+  assert.equal(restored.orbs.length, 1);
+  assert.equal(restored.player.combo, 7);
 });

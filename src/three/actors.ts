@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {box, cyl, matPBR} from './venueKit';
+import type {EnemyKind} from '../game/types';
 
 /**
  * 角色模型：叛逆剪輯師（玩家）與片場警察假人。
@@ -9,7 +10,11 @@ import {box, cyl, matPBR} from './venueKit';
 
 export interface ActorHandle {
   group: THREE.Group;
-  update: (elapsed: number) => void;
+  update: (elapsed: number, delta: number) => void;
+  /** 假人材質（供命中閃光／釋放取用）。 */
+  materials: THREE.MeshStandardMaterial[];
+  /** 觸發一次普攻揮砍（玩家）。 */
+  swing?: () => void;
 }
 
 /** 共用幾何：腳間距、身高比例。 */
@@ -118,14 +123,23 @@ export function buildPlayer(): ActorHandle {
   ringB.position.set(0.4, 0.7, 0.12);
   group.add(ringB);
 
-  const update = (elapsed: number) => {
+  // 普攻揮砍動畫：swing 計時 1 → 0，右臂前劈再回位
+  let swingT = 0;
+  const update = (elapsed: number, delta: number) => {
+    swingT = Math.max(0, swingT - delta * 3.2);
+    const swing = Math.sin(swingT * Math.PI);
     // 待機呼吸 + 手臂輕擺
     group.position.y = Math.sin(elapsed * 1.6) * 0.02;
     armL.rotation.z = Math.sin(elapsed * 1.2) * 0.05;
-    armR.rotation.z = -Math.sin(elapsed * 1.2) * 0.05;
+    armR.rotation.z = -Math.sin(elapsed * 1.2) * 0.05 - swing * 1.1;
+    armR.rotation.x = swing * 0.5;
   };
 
-  return {group, update};
+  const swing = (): void => {
+    swingT = 1;
+  };
+
+  return {group, update, materials: [matCoat, matCoatDark, matPants, matBoot, matSkin, matHair, matScissor, matBelt, matFilm], swing};
 }
 
 function buildArm(matUpper: THREE.Material, matLower: THREE.Material, side: number): THREE.Group {
@@ -143,17 +157,33 @@ function buildArm(matUpper: THREE.Material, matLower: THREE.Material, side: numb
   return arm;
 }
 
-/** 片場警察假人：制服、盔／帽、護具，狙擊手持長槍。 */
-export function buildDummy(kind: 'cop' | 'sniper'): ActorHandle {
+/** 假人體型與配色變體（對照 §9.10 圖鑑）。 */
+const DUMMY_VARIANT: Record<EnemyKind, {uniform: number; vest: number; scale: number; heavy: boolean}> = {
+  sniper: {uniform: 0x232a30, vest: 0x18201f, scale: 1.0, heavy: false},
+  patrol: {uniform: 0x2b3a48, vest: 0x18201f, scale: 1.0, heavy: false},
+  shield: {uniform: 0x2c343c, vest: 0x141a1e, scale: 1.05, heavy: true},
+  normal: {uniform: 0x2b3a48, vest: 0x18201f, scale: 1.0, heavy: false},
+  sheriff: {uniform: 0x33271f, vest: 0x1a1410, scale: 1.05, heavy: false},
+  heavy: {uniform: 0x22262b, vest: 0x101316, scale: 1.18, heavy: true},
+  rehearsal: {uniform: 0x3a4450, vest: 0x222a2e, scale: 0.98, heavy: false},
+  boss: {uniform: 0x3a1d1d, vest: 0x241010, scale: 1.28, heavy: true},
+};
+
+/** 片場警察假人：制服、盔／帽、護具，狙擊手持長槍，Boss 體型放大。 */
+export function buildDummy(kind: EnemyKind): ActorHandle {
   const group = new THREE.Group();
   group.name = `dummy-${kind}`;
+  const variant = DUMMY_VARIANT[kind];
 
-  const matUniform = matPBR({color: kind === 'sniper' ? 0x232a30 : 0x2b3a48, roughness: 0.82, metalness: 0.06});
-  const matVest = matPBR({color: 0x18201f, roughness: 0.85, metalness: 0.05});
+  const matUniform = matPBR({color: variant.uniform, roughness: 0.82, metalness: 0.06});
+  const matVest = matPBR({color: variant.vest, roughness: 0.85, metalness: 0.05});
   const matDark = matPBR({color: 0x12151a, roughness: 0.9, metalness: 0});
   const matCap = matPBR({color: 0x1a2026, roughness: 0.8, metalness: 0.08});
   const matGun = matPBR({color: 0x1c1f23, roughness: 0.5, metalness: 0.7, envMapIntensity: 0.5});
   const matSkin = matPBR({color: 0xb98f72, roughness: 0.7, metalness: 0});
+  const mats = [matUniform, matVest, matDark, matCap, matGun, matSkin];
+
+  group.scale.setScalar(variant.scale);
 
   // 軀幹 + 防彈背心
   const torso = box(0.5, 0.5, 0.28, matUniform);
@@ -201,6 +231,18 @@ export function buildDummy(kind: 'cop' | 'sniper'): ActorHandle {
     group.add(scope);
   }
 
-  const update = () => {};
-  return {group, update};
+  if (variant.heavy) {
+    // 護肩：重甲／鐵盾／Boss 加強護具層次
+    for (const sx of [-1, 1]) {
+      const pad = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), matVest);
+      pad.position.set(sx * 0.32, SHOULDER_Y, 0);
+      group.add(pad);
+    }
+  }
+
+  const update = (elapsed: number, _delta: number) => {
+    // 待機輕微重心擺動
+    group.rotation.z = Math.sin(elapsed * 1.1 + group.id) * 0.02;
+  };
+  return {group, update, materials: mats};
 }

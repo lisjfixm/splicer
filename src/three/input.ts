@@ -166,7 +166,7 @@ export function stepPlayerMove(
   state: PlayerMoveState,
   input: InputController,
   delta: number,
-): {attacked: boolean} {
+): {attacked: boolean; dashed: boolean} {
   const raw = input.moveVector();
   const rawLen = Math.hypot(raw.x, raw.z);
   const move = rawLen > 0 ? {x: raw.x / rawLen, z: raw.z / rawLen} : {x: 0, z: 0};
@@ -179,9 +179,11 @@ export function stepPlayerMove(
   state.attackTimer = Math.max(0, state.attackTimer - delta);
 
   // 觸發衝刺
+  let dashed = false;
   if (input.consumeDash() && state.dashCooldown <= 0 && hasMove) {
     state.dashTimer = PLAYER.DASH_DURATION;
     state.dashCooldown = PLAYER.DASH_DURATION + 0.4;
+    dashed = true;
   }
 
   const speed = state.dashTimer > 0 ? PLAYER.DASH_SPEED : PLAYER.MOVE_SPEED;
@@ -210,7 +212,7 @@ export function stepPlayerMove(
     state.attackStage = ((state.attackStage + 1) % 3) as 0 | 1 | 2;
   }
 
-  return {attacked};
+  return {attacked, dashed};
 }
 
 function dampAngle(current: number, target: number, lambda: number, dt: number): number {

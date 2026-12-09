@@ -32,6 +32,16 @@ export const PLAYER = {
   DASH_INVULN: 0.25, // 閃避無敵幀（行動端）
   HIT_STUN: 0.3,
   REVIVE_INVULN: 2.0,
+  HIT_INVULN: 0.8, // 受擊後短暫無敵（秒）
+} as const;
+
+/** §4.3 普攻手感與命中判定常數（行動端） */
+export const MELEE = {
+  RANGE: 2.3, // 近身命中半徑（m）
+  CONE_HALF: Math.PI / 3.6, // 命中錐半角（35°）
+  COMBO_WINDOW: 3.0, // 連擊保留秒數，期間內再命中續層
+  PICKUP_RADIUS: 1.4, // 音效球吸附半徑（m）
+  ORB_TTL: 8.0, // 音效球生成後可抓取秒數（§5.2）
 } as const;
 
 /** §4.2 剪輯能力消耗與冷卻（行動端） */
@@ -61,6 +71,10 @@ export interface OrbDef {
   damage: number;
   /** 半徑 / 範圍描述 */
   range: string;
+  /** 數值半徑（m）；0 表示單體 */
+  radius: number;
+  /** 是否為面前扇形（否則為自身為中心的圓範圍） */
+  cone: boolean;
   duration: number;
   tags: string[];
   cooldown: number;
@@ -68,12 +82,12 @@ export interface OrbDef {
 }
 
 export const ORB_CATALOG: OrbDef[] = [
-  {id: 'shotgun', label: '霰彈槍轟鳴', damage: 80, range: '扇形 6m / 60°', duration: 0, tags: ['貫穿'], cooldown: 1.0, dropRate: 0.5},
-  {id: 'brake', label: '巴士急煞尖嘯', damage: 0, range: '單體/小範圍', duration: 2.0, tags: ['定身'], cooldown: 2.0, dropRate: 1.0},
-  {id: 'glass', label: '玻璃碎裂聲', damage: 0, range: '半徑 3m', duration: 0, tags: ['易碎'], cooldown: 1.0, dropRate: 0.8},
-  {id: 'laugh', label: '罐頭笑聲', damage: 0, range: '半徑 5m', duration: 1.8, tags: ['僵直', '增傷+30%'], cooldown: 2.0, dropRate: 0.4},
-  {id: 'nuke', label: '麥可貝核爆', damage: 130, range: '半徑 7m', duration: 0, tags: ['連鎖引爆金屬'], cooldown: 5.0, dropRate: 0.3},
-  {id: 'mute', label: '靜音', damage: 0, range: '單體', duration: 5.0, tags: ['無效化'], cooldown: 3.0, dropRate: 0.3},
+  {id: 'shotgun', label: '霰彈槍轟鳴', damage: 80, range: '扇形 6m / 60°', radius: 6, cone: true, duration: 0, tags: ['貫穿'], cooldown: 1.0, dropRate: 0.5},
+  {id: 'brake', label: '巴士急煞尖嘯', damage: 0, range: '半徑 3m', radius: 3, cone: false, duration: 2.0, tags: ['定身'], cooldown: 2.0, dropRate: 1.0},
+  {id: 'glass', label: '玻璃碎裂聲', damage: 0, range: '半徑 3m', radius: 3, cone: false, duration: 0, tags: ['易碎'], cooldown: 1.0, dropRate: 0.8},
+  {id: 'laugh', label: '罐頭笑聲', damage: 0, range: '半徑 5m', radius: 5, cone: false, duration: 1.8, tags: ['僵直', '增傷+30%'], cooldown: 2.0, dropRate: 0.4},
+  {id: 'nuke', label: '麥可貝核爆', damage: 130, range: '半徑 7m', radius: 7, cone: false, duration: 0, tags: ['連鎖引爆金屬'], cooldown: 5.0, dropRate: 0.3},
+  {id: 'mute', label: '靜音', damage: 0, range: '單體', radius: 0, cone: false, duration: 5.0, tags: ['無效化'], cooldown: 3.0, dropRate: 0.3},
 ];
 
 /** §5.3 材質反應矩陣：音效標籤 × 材質倍率 */
@@ -105,6 +119,7 @@ export const HEAT_EVENTS = {
   PERFECT_DODGE: 80,
   JUMP_CUT_BULLET: 100,
   ORB_HIT: 60,
+  HIT_LANDED: 10,
   CHAIN_REACTION: 200,
   NEW_COMBO: 150,
   REPEAT_COMBO: -50,

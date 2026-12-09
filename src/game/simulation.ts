@@ -6,11 +6,12 @@ import {
   HEAT_EVENTS,
   HEAT_TIERS,
   MATERIAL_MATRIX,
+  MELEE,
   ORB_CATALOG,
   PLAYER,
 } from './constants';
 import {ENEMY_CATALOG} from './catalog';
-import type {EnemyKind, EnemyState, GameState, MaterialKind} from './types';
+import type {EnemyKind, EnemyState, GameState, MaterialKind, OrbDrop} from './types';
 
 /** 簡易可複種子隨機（mulberry32），確定性方便測試與重來。 */
 export function seededRandom(seed: number): () => number {
@@ -30,6 +31,12 @@ function nextEnemyId(): string {
   return `enemy_${enemySeq}`;
 }
 
+let orbSeq = 0;
+function nextOrbId(): string {
+  orbSeq += 1;
+  return `orb_${orbSeq}`;
+}
+
 /** 依難度倍率生成敵人（§4.7 hp 倍率；傷害倍率於受擊計算時套用）。 */
 export function spawnEnemy(kind: EnemyKind, difficulty: keyof typeof DIFFICULTY, x: number, z: number): EnemyState {
   const def = ENEMY_CATALOG[kind];
@@ -44,6 +51,7 @@ export function spawnEnemy(kind: EnemyKind, difficulty: keyof typeof DIFFICULTY,
     frozen: 0,
     fragile: 0,
     silenced: 0,
+    attackCooldown: 0,
     x,
     z,
     alive: true,
@@ -181,7 +189,7 @@ export function damageEnemy(
   state: GameState,
   enemyId: string,
   base: number,
-  opts: {tag?: string; crit?: boolean; difficulty: keyof typeof DIFFICULTY},
+  opts: {tag?: string; crit?: boolean; attackBonus?: number; difficulty: keyof typeof DIFFICULTY},
 ): {killed: boolean; damage: number; crit: boolean} {
   const enemy = state.enemies.find((e) => e.id === enemyId);
   if (!enemy || !enemy.alive) return {killed: false, damage: 0, crit: false};
@@ -190,6 +198,7 @@ export function damageEnemy(
     material: enemy.material,
     tag: opts.tag,
     crit: opts.crit,
+    attackBonus: opts.attackBonus,
     difficulty: opts.difficulty,
   });
   enemy.hp = Math.max(0, enemy.hp - damage);
@@ -198,9 +207,240 @@ export function damageEnemy(
     state.kills += 1;
     applyHeat(state, enemy.kind === 'boss' ? HEAT_EVENTS.KILL_BOSS : enemy.kind === 'heavy' || enemy.kind === 'sheriff' ? HEAT_EVENTS.KILL_ELITE : HEAT_EVENTS.KILL_NORMAL);
     gainReel(state, ENEMY_CATALOG[enemy.kind].reelDrop);
+    rollOrbDrop(state, enemy, Math.random);
     return {killed: true, damage, crit};
   }
   return {killed: false, damage, crit};
+}
+
+/** 角度差歸一化到 [-π, π]。 */
+function angleDiff(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/** 擊殺後依目錄機率掉落音效球（§5.2）。 */
+export function rollOrbDrop(state: GameState, enemy: EnemyState, rng: () => number): void {
+  const def = ENEMY_CATALOG[enemy.kind].orbDrop;
+  if (!def) return;
+  if (rng() >= def.chance) return;
+  if (state.orbs.length >= GLOBAL.MAX_ENTITY_COUNT) return;
+  state.orbs.push({id: nextOrbId(), orbId: def.orbId, x: enemy.x, z: enemy.z, ttl: MELEE.ORB_TTL});
+}
+
+/** 以玩家為中心判斷敵人是否在音效球生效範圍內。 */
+function orbCovers(
+  state: GameState,
+  enemy: EnemyState,
+  def: {radius: number; cone: boolean},
+): boolean {
+  const dx = enemy.x - state.player.x;
+  const dz = enemy.z - state.player.z;
+  const dist = Math.hypot(dx, dz);
+  if (def.radius === 0) return dist <= 8; // 單體索敵上限 8m
+  if (def.cone) {
+    if (dist > def.radius) return false;
+    const ang = Math.atan2(dx, dz);
+    return Math.abs(angleDiff(ang, state.player.facing)) <= MELEE.CONE_HALF;
+  }
+  return dist <= def.radius;
+}
+
+/** 普攻命中結果（供 three 層播放揮砍／命中閃光回饋）。 */
+export interface AttackResult {
+  hit: boolean;
+  enemyId: string | null;
+  damage: number;
+  killed: boolean;
+  crit: boolean;
+  combo: number;
+  targets: number;
+}
+
+/**
+ * 普攻三段判定：取面前命中錐內最近的活敵人，套用連擊加成與材質反應。
+ * 命中後續層連擊、回復 Reel、累加熱度；擊殺則依機率掉音效球。
+ */
+export function performBasicAttack(
+  state: GameState,
+  sequence: 0 | 1 | 2,
+  rng: () => number = Math.random,
+): AttackResult {
+  const candidates = state.enemies
+    .filter((e) => e.alive)
+    .map((e) => ({e, dist: Math.hypot(e.x - state.player.x, e.z - state.player.z)}))
+    .filter(({e, dist}) => {
+      if (dist > MELEE.RANGE) return false;
+      const ang = Math.atan2(e.x - state.player.x, e.z - state.player.z);
+      return Math.abs(angleDiff(ang, state.player.facing)) <= MELEE.CONE_HALF;
+    })
+    .sort((a, b) => a.dist - b.dist);
+
+  if (candidates.length === 0) {
+    return {hit: false, enemyId: null, damage: 0, killed: false, crit: false, combo: state.player.combo, targets: 0};
+  }
+
+  const target = candidates[0].e;
+  const tier = comboTier(state.player.combo);
+  const crit = rng() < 0.1;
+  const res = damageEnemy(state, target.id, attackDamage(sequence), {
+    tag: '切割',
+    crit,
+    attackBonus: 1 + tier.damageBonus,
+    difficulty: state.difficulty,
+  });
+
+  if (res.damage > 0) {
+    state.player.combo = Math.min(99, state.player.combo + 1);
+    state.player.comboTimer = MELEE.COMBO_WINDOW;
+    gainReel(state, Math.round(PLAYER.ATTACK_REEL_REGEN * (1 + tier.reelBonus)));
+    applyHeat(state, HEAT_EVENTS.HIT_LANDED);
+    if (res.crit) applyHeat(state, HEAT_EVENTS.CRIT);
+  }
+
+  return {
+    hit: res.damage > 0,
+    enemyId: target.id,
+    damage: res.damage,
+    killed: res.killed,
+    crit: res.crit,
+    combo: state.player.combo,
+    targets: candidates.length,
+  };
+}
+
+/** 玩家受擊：無敵幀內免傷，累加受擊熱度懲罰。 */
+export function damagePlayer(state: GameState, raw: number): {damaged: boolean; hp: number} {
+  if (state.player.invuln > 0 || isGameOver(state)) return {damaged: false, hp: state.player.hp};
+  state.player.hp = Math.max(0, state.player.hp - Math.max(0, Math.round(raw)));
+  state.player.invuln = PLAYER.HIT_INVULN;
+  applyHeat(state, HEAT_EVENTS.TAKE_DAMAGE);
+  return {damaged: true, hp: state.player.hp};
+}
+
+/** 撿起身邊最近的音效球（吸附半徑內，受持有上限與 Reel 成本約束）。 */
+export function tryPickupOrb(state: GameState, radius: number = MELEE.PICKUP_RADIUS): boolean {
+  let nearest: OrbDrop | null = null;
+  let nearestDist = radius;
+  for (const orb of state.orbs) {
+    const dist = Math.hypot(orb.x - state.player.x, orb.z - state.player.z);
+    if (dist <= nearestDist) {
+      nearest = orb;
+      nearestDist = dist;
+    }
+  }
+  if (!nearest) return false;
+  return grabOrb(state, nearest.id);
+}
+
+/**
+ * 投放持有音效球（§5.1）：依球種對範圍內敵人造成傷害／定身／易碎／靜音，
+ * 成功生效後消耗該槽位。回傳受影響敵人數。
+ */
+export function useOrb(state: GameState, slot: number): number {
+  const orbId = state.heldOrbs[slot];
+  const def = getOrbDef(orbId);
+  if (!def) return 0;
+
+  let affected = 0;
+  for (const enemy of state.enemies) {
+    if (!enemy.alive || !orbCovers(state, enemy, def)) continue;
+    switch (def.id) {
+      case 'brake':
+        enemy.frozen = Math.max(enemy.frozen, def.duration);
+        affected += 1;
+        break;
+      case 'glass':
+        enemy.fragile = Math.max(enemy.fragile, def.duration || 6);
+        affected += 1;
+        break;
+      case 'laugh':
+        enemy.frozen = Math.max(enemy.frozen, def.duration);
+        enemy.fragile = Math.max(enemy.fragile, def.duration);
+        affected += 1;
+        break;
+      case 'mute':
+        enemy.silenced = Math.max(enemy.silenced, def.duration);
+        affected += 1;
+        break;
+      case 'shotgun':
+      case 'nuke': {
+        const tag = def.id === 'nuke' ? '爆炸' : '貫穿';
+        const res = damageEnemy(state, enemy.id, def.damage, {tag, difficulty: state.difficulty});
+        if (res.damage > 0) {
+          affected += 1;
+          applyHeat(state, HEAT_EVENTS.ORB_HIT);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (affected > 0) {
+    state.heldOrbs.splice(slot, 1);
+  }
+  return affected;
+}
+
+/** 敵人近身接觸索敵距離（m）。 */
+const ENEMY_STOP_DIST = 1.6;
+/** 場景邊界（與 three 層輸入邊界一致）。 */
+const BOUND_X = 6.4;
+const BOUND_Z_MIN = -8.4;
+const BOUND_Z_MAX = 8.4;
+
+/** 單局時序推進：連擊窗口、無敵／冷卻計時、音效球 TTL、敵人近身 AI、局內時間。 */
+export function stepGameState(state: GameState, delta: number): void {
+  const dt = Math.max(0, delta);
+  // 連擊窗口歸零降層
+  if (state.player.comboTimer > 0) {
+    state.player.comboTimer -= dt;
+    if (state.player.comboTimer <= 0) {
+      state.player.comboTimer = 0;
+      state.player.combo = 0;
+    }
+  }
+  state.player.dashCooldown = Math.max(0, state.player.dashCooldown - dt);
+  state.player.invuln = Math.max(0, state.player.invuln - dt);
+  state.timeElapsed += dt;
+
+  // 音效球過期消失
+  if (state.orbs.length > 0) {
+    for (const orb of state.orbs) orb.ttl = Math.max(0, orb.ttl - dt);
+    state.orbs = state.orbs.filter((o) => o.ttl > 0);
+  }
+
+  // 敵人狀態衰減 + 近身逼近／接觸攻擊
+  const diff = DIFFICULTY[state.difficulty];
+  for (const e of state.enemies) {
+    if (!e.alive) continue;
+    e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+    e.fragile = Math.max(0, e.fragile - dt);
+    if (e.frozen > 0) {
+      e.frozen = Math.max(0, e.frozen - dt);
+      continue; // 定身無法移動與出手
+    }
+    if (e.silenced > 0) e.silenced = Math.max(0, e.silenced - dt);
+
+    const def = ENEMY_CATALOG[e.kind];
+    const dx = state.player.x - e.x;
+    const dz = state.player.z - e.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > ENEMY_STOP_DIST) {
+      const spd = def.moveSpeed * diff.moveSpeed;
+      e.x += (dx / dist) * spd * dt;
+      e.z += (dz / dist) * spd * dt;
+      e.x = Math.max(-BOUND_X, Math.min(BOUND_X, e.x));
+      e.z = Math.max(BOUND_Z_MIN, Math.min(BOUND_Z_MAX, e.z));
+    } else if (e.attackCooldown <= 0 && e.silenced <= 0) {
+      damagePlayer(state, def.damage * diff.damage);
+      e.attackCooldown = def.attackInterval;
+    }
+  }
 }
 
 /** 遊戲結束判定：玩家 HP 歸零。 */
@@ -215,16 +455,24 @@ export function isGameOver(state: GameState): boolean {
 export function normalizeSave(raw: unknown, seed?: number): GameState | null {
   if (raw === null || typeof raw !== 'object') return null;
   const input = raw as Partial<GameState>;
-  const base = createInitialGameState(seed ?? Number(input.seed ?? 1), input.difficulty ?? 'editor');
+  const difficulty = input.difficulty ?? 'editor';
+  const base = createInitialGameState(seed ?? Number(input.seed ?? 1), difficulty);
+
+  if (typeof input.stageId === 'string' && input.stageId.trim()) base.stageId = input.stageId;
+  base.seed = Number.isFinite(Number(input.seed)) ? Number(input.seed) : base.seed;
 
   const player = input.player;
   if (player && typeof player === 'object') {
     base.player.hp = clampNumber(player.hp, 0, PLAYER.MAX_HP, base.player.hp);
     base.player.reel = clampNumber(player.reel, 0, PLAYER.MAX_REEL, base.player.reel);
     base.player.combo = clampNumber(player.combo, 0, 99, 0);
+    base.player.comboTimer = Math.max(0, clampNumber(player.comboTimer, 0, MELEE.COMBO_WINDOW, 0));
     base.player.heat = Math.max(0, clampNumber(player.heat, 0, Infinity, 0));
+    base.player.dashCooldown = Math.max(0, clampNumber(player.dashCooldown, 0, 99, 0));
+    base.player.invuln = Math.max(0, clampNumber(player.invuln, 0, 99, 0));
     base.player.x = clampNumber(player.x, -999, 999, 0);
     base.player.z = clampNumber(player.z, -999, 999, 0);
+    base.player.facing = clampNumber(player.facing, -Math.PI * 2, Math.PI * 2, base.player.facing);
   }
 
   if (Array.isArray(input.enemies)) {
@@ -239,10 +487,50 @@ export function normalizeSave(raw: unknown, seed?: number): GameState | null {
         frozen: Math.max(0, clampNumber(e.frozen, 0, 99, 0)),
         fragile: Math.max(0, clampNumber(e.fragile, 0, 99, 0)),
         silenced: Math.max(0, clampNumber(e.silenced, 0, 99, 0)),
+        attackCooldown: Math.max(0, clampNumber(e.attackCooldown, 0, 99, 0)),
         x: clampNumber(e.x, -999, 999, 0),
         z: clampNumber(e.z, -999, 999, 0),
         alive: e.alive !== false,
       }));
+  }
+
+  if (Array.isArray(input.heldOrbs)) {
+    base.heldOrbs = input.heldOrbs
+      .filter((o): o is string => typeof o === 'string' && !!getOrbDef(o))
+      .slice(0, GLOBAL.MAX_ORB_HELD);
+  }
+
+  if (Array.isArray(input.orbs)) {
+    base.orbs = input.orbs
+      .filter((o): o is OrbDrop => !!o && typeof o === 'object' && typeof (o as OrbDrop).orbId === 'string' && !!getOrbDef((o as OrbDrop).orbId))
+      .map((o) => ({
+        id: String(o.id),
+        orbId: o.orbId,
+        x: clampNumber(o.x, -999, 999, 0),
+        z: clampNumber(o.z, -999, 999, 0),
+        ttl: Math.max(0, clampNumber(o.ttl, 0, MELEE.ORB_TTL, MELEE.ORB_TTL)),
+      }));
+  }
+
+  if (Array.isArray(input.clones)) {
+    base.clones = input.clones
+      .filter((c): c is NonNullable<GameState['clones'][number]> => !!c && typeof c === 'object')
+      .slice(0, GLOBAL.MAX_CLONE_COUNT)
+      .map((c) => ({
+        id: String(c.id),
+        life: Math.max(0, clampNumber(c.life, 0, 99, 0)),
+        hp: Math.max(0, clampNumber(c.hp, 0, 99, 1)),
+        x: clampNumber(c.x, -999, 999, 0),
+        z: clampNumber(c.z, -999, 999, 0),
+        facing: clampNumber(c.facing, -Math.PI * 2, Math.PI * 2, 0),
+      }));
+  }
+
+  if (Array.isArray(input.pips)) {
+    base.pips = input.pips
+      .filter((p): p is NonNullable<GameState['pips'][number]> => !!p && typeof p === 'object')
+      .slice(0, GLOBAL.MAX_PIP_SLOTS)
+      .map((p) => ({slot: clampNumber(p.slot, 0, GLOBAL.MAX_PIP_SLOTS - 1, 0), prefabId: String(p.prefabId), label: String(p.label)}));
   }
 
   base.plugins = Array.isArray(input.plugins) ? input.plugins.filter((p): p is string => typeof p === 'string').slice(0, 30) : [];

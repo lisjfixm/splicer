@@ -26,6 +26,8 @@ export interface EnemyState {
   fragile: number;
   /** 是否被靜音（無法召喚/開火） */
   silenced: number;
+  /** 下次近身攻擊冷卻剩餘秒數 */
+  attackCooldown: number;
   x: number;
   z: number;
   alive: boolean;

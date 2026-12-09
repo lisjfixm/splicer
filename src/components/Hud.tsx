@@ -1,14 +1,15 @@
 import type {ReactElement} from 'react';
-import {PLAYER, HEAT_TIERS} from '../game/constants';
-import {comboTier, heatTier} from '../game/simulation';
+import {MELEE, PLAYER} from '../game/constants';
+import {comboTier, getOrbDef, heatTier} from '../game/simulation';
 import type {GameState} from '../game/types';
 
 /**
- * 戰鬥 HUD：HP / Reel / 票房熱度 / 連擊評級，固定貼在畫面最頂部。
+ * 戰鬥 HUD：HP / Reel / 票房熱度 / 連擊評級 / 音效球槽，固定貼在畫面最頂部。
  * 對照 GDD §12.1 行動端佈局：頂部溫度計與血條，底部剪輯滾輪與素材槽。
  */
 interface HudProps {
   state: GameState;
+  aliveCount: number;
 }
 
 function heatColor(tier: string): string {
@@ -29,27 +30,32 @@ function Bar({pct, color, track}: {pct: number; color: string; track: string}): 
   );
 }
 
-export function Hud({state}: HudProps) {
+export function Hud({state, aliveCount}: HudProps) {
   const {player} = state;
   const tier = heatTier(player.heat);
   const combo = comboTier(player.combo);
   const hpPct = Math.max(0, Math.min(100, (player.hp / PLAYER.MAX_HP) * 100));
   const reelPct = Math.max(0, Math.min(100, (player.reel / PLAYER.MAX_REEL) * 100));
-  const heatPct = Math.max(0, Math.min(100, (player.heat / HEAT_TIERS[3].max) * 100));
+  const lowHp = player.hp <= PLAYER.MAX_HP * 0.3;
+
+  // 熱度在當前階段內的進度（S++ 無上限，以一萬點為滿檔參照）
+  const tierMax = tier.max === Infinity ? 10000 : tier.max;
+  const heatPct = Math.max(0, Math.min(100, ((player.heat - tier.min) / Math.max(1, tierMax - tier.min)) * 100));
+  const comboPct = Math.max(0, Math.min(100, (player.comboTimer / MELEE.COMBO_WINDOW) * 100));
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col gap-2 p-3 pt-3 md:p-4 md:pt-4">
       {/* 第一列：HP / Reel（貼頂） */}
       <div className="flex items-center gap-3">
-        <span className="w-8 shrink-0 text-xs text-[#8ba59b]">HP</span>
-        <Bar pct={hpPct} color="#ef4444" track="bg-[#13201d]" />
-        <span className="w-10 shrink-0 text-right font-mono-nums text-sm">{player.hp}</span>
+        <span className={`w-8 shrink-0 text-xs ${lowHp ? 'text-[#f87171]' : 'text-[#8ba59b]'}`}>HP</span>
+        <Bar pct={hpPct} color={lowHp ? '#f87171' : '#ef4444'} track="bg-[#13201d]" />
+        <span className={`w-10 shrink-0 text-right font-mono-nums text-sm ${lowHp ? 'text-[#f87171]' : ''}`}>{player.hp}</span>
         <span className="w-12 shrink-0 text-xs text-[#8ba59b]">Reel</span>
         <Bar pct={reelPct} color="#34d399" track="bg-[#13201d]" />
         <span className="w-10 shrink-0 text-right font-mono-nums text-sm">{player.reel}</span>
       </div>
 
-      {/* 第二列：票房熱度 + 連擊 */}
+      {/* 第二列：票房熱度 + 連擊 + 戰況 */}
       <div className="flex items-center gap-3">
         <span className="w-8 shrink-0 text-xs tracking-widest text-[#8ba59b]">票房</span>
         <Bar pct={heatPct} color={heatColor(tier.id)} track="bg-[#13201d]" />
@@ -61,18 +67,32 @@ export function Hud({state}: HudProps) {
           <span className="font-mono-nums text-sm font-semibold text-[#fbbf24]">{player.combo}</span>
           <span className="rounded bg-[#1a1811] px-1.5 py-0.5 text-xs text-[#fbbf24]">{combo.grade}</span>
         </div>
+        <span className="shrink-0 text-right font-mono-nums text-xs text-[#5e746c]">
+          擊殺 {state.kills} · 剩餘 {aliveCount}
+        </span>
       </div>
+
+      {/* 連擊窗口條 */}
+      {player.combo > 0 && (
+        <div className="flex items-center gap-2">
+          <span className="w-8 shrink-0 text-[10px] text-[#5e746c]">窗口</span>
+          <Bar pct={comboPct} color="#fbbf24" track="bg-[#13201d]" />
+        </div>
+      )}
 
       {/* 音效球槽 */}
       <div className="flex gap-2">
         {state.heldOrbs.length === 0 ? (
           <span className="text-xs text-[#5e746c]">音效球槽（空）</span>
         ) : (
-          state.heldOrbs.map((orbId, i) => (
-            <div key={`${orbId}-${i}`} className="flex h-10 w-10 items-center justify-center rounded-md border border-[#2c423b] bg-[#13201d] text-xs">
-              {orbId.slice(0, 3)}
-            </div>
-          ))
+          state.heldOrbs.map((orbId, i) => {
+            const def = getOrbDef(orbId);
+            return (
+              <div key={`${orbId}-${i}`} className="flex h-10 max-w-[7rem] items-center justify-center rounded-md border border-[#2c423b] bg-[#13201d] px-2 text-center text-[11px] leading-tight text-[#e6ebf2]">
+                {def?.label ?? orbId}
+              </div>
+            );
+          })
         )}
       </div>
     </div>
