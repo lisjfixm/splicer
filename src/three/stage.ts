@@ -3,6 +3,20 @@ import {buildAlleyScene, type AlleySceneHandle} from './alleyScene';
 import {buildDummy, buildPlayer, type ActorHandle} from './actors';
 import {disposeSceneRoot} from './disposeUtils';
 
+/** 檢測當前瀏覽器是否能建立 WebGL 2 / 1 上下文。 */
+export function webglAvailable(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    return !!(
+      canvas.getContext('webgl2') ||
+      canvas.getContext('webgl') ||
+      canvas.getContext('experimental-webgl')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 舞台控制器：場景渲染、相機、光影與角色掛載。
  * 目前載入第一幕 1-1 後巷；後續切場景時沿用此控制器更換 root。
@@ -14,7 +28,7 @@ export class Stage {
   private alley: AlleySceneHandle | null = null;
   private player: ActorHandle | null = null;
   private dummies: ActorHandle[] = [];
-  private clock = new THREE.Clock();
+  private timer = new THREE.Timer();
   private raf = 0;
   private container: HTMLElement;
   private disposed = false;
@@ -71,8 +85,8 @@ export class Stage {
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    const delta = this.clock.getDelta();
-    const elapsed = this.clock.elapsedTime;
+    const delta = this.timer.getDelta();
+    const elapsed = this.timer.getElapsed();
 
     this.alley?.update(elapsed, delta);
     this.player?.update(elapsed);
