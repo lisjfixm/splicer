@@ -59,6 +59,7 @@ export class Stage {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x07090f);
     this.scene.fog = new THREE.Fog(0x0a0e18, 12, 30);
+    this.applyEnvironment();
 
     this.camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 100);
     this.camera.position.set(0, 3.4, 8.5);
@@ -68,6 +69,22 @@ export class Stage {
     this.mount();
     window.addEventListener('resize', this.onResize);
     this.loop();
+  }
+
+  /** 生成簡易室內環境反射，提升金屬與濕地反光層次。 */
+  private applyEnvironment(): void {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x0d121c);
+    const fill = new THREE.DirectionalLight(0x88a6d8, 1.2);
+    fill.position.set(3, 6, 2);
+    envScene.add(fill);
+    const warm = new THREE.DirectionalLight(0xffd9a0, 0.6);
+    warm.position.set(-3, 4, -2);
+    envScene.add(warm);
+    const envTex = pmrem.fromScene(envScene, 0.04).texture;
+    this.scene.environment = envTex;
+    pmrem.dispose();
   }
 
   private mount(): void {
@@ -115,7 +132,8 @@ export class Stage {
     const dx = e.clientX - this.lastPointer.x;
     const dy = e.clientY - this.lastPointer.y;
     this.lastPointer = {x: e.clientX, y: e.clientY};
-    this.input.rotateCamera(dx * 0.008, dy * 0.005);
+    // 拖曳直觀：手指往右帶，視野跟著往右（方位角取反）
+    this.input.rotateCamera(-dx * 0.008, dy * 0.005);
   };
 
   private onPointerUp = (): void => {

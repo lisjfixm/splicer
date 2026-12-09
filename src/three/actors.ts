@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {box, cyl, matPBR} from './venueKit';
 
 /**
- * 角色占位模型：叛逆剪輯師（玩家）與片場假人剪影。
- * 第一幕先用低多边形分件立牌（對照 GDD §16.2 紙板立牌流程），
- * 後續可換成高模；這裡保持幾何分件清楚、材質 PBR。
+ * 角色模型：叛逆剪輯師（玩家）與片場警察假人。
+ * 分件式低模白盒：頭部／頸／軀幹／肩／上臂前臂／大腿小腿／靴／配件，
+ * 材質分粗糙度與金屬度，後續可替換為高模。
  */
 
 export interface ActorHandle {
@@ -12,77 +12,193 @@ export interface ActorHandle {
   update: (elapsed: number) => void;
 }
 
-/** 玩家：深色外套剪影，手持膠片剪刀（低位道具）。 */
+/** 共用幾何：腳間距、身高比例。 */
+const HIP_Y = 0.82;
+const SHOULDER_Y = 1.32;
+
+function limb(
+  mat: THREE.Material,
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+): THREE.Mesh {
+  const m = box(w, h, d, mat);
+  m.position.set(x, y, z);
+  return m;
+}
+
+/** 玩家：深色風衣、碎髮、膠片腰包，手持膠片剪刀。 */
 export function buildPlayer(): ActorHandle {
   const group = new THREE.Group();
   group.name = 'player';
 
-  const matCoat = matPBR({color: 0x1c2430, roughness: 0.85, metalness: 0.05});
-  const matPants = matPBR({color: 0x14181f, roughness: 0.9, metalness: 0});
-  const matSkin = matPBR({color: 0xc9a184, roughness: 0.7, metalness: 0});
-  const matScissor = matPBR({color: 0xb8c0cc, roughness: 0.35, metalness: 0.8, envMapIntensity: 0.55});
+  const matCoat = matPBR({color: 0x1e2733, roughness: 0.82, metalness: 0.05});
+  const matCoatDark = matPBR({color: 0x141b24, roughness: 0.88, metalness: 0.04});
+  const matPants = matPBR({color: 0x15191f, roughness: 0.9, metalness: 0});
+  const matBoot = matPBR({color: 0x101216, roughness: 0.6, metalness: 0.15});
+  const matSkin = matPBR({color: 0xc9a184, roughness: 0.65, metalness: 0});
+  const matHair = matPBR({color: 0x161311, roughness: 0.95, metalness: 0});
+  const matScissor = matPBR({color: 0xc3ccd6, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.6});
+  const matBelt = matPBR({color: 0x2a2118, roughness: 0.75, metalness: 0.1});
+  const matFilm = matPBR({color: 0x3a2a16, roughness: 0.8, metalness: 0.05});
 
-  // 身軀
-  const torso = box(0.5, 0.7, 0.28, matCoat);
-  torso.position.y = 1.15;
+  // 軀幹：風衣上身 + 下襬
+  const torso = box(0.52, 0.5, 0.3, matCoat);
+  torso.position.y = SHOULDER_Y - 0.05;
   group.add(torso);
-  // 頭
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), matSkin);
-  head.position.y = 1.68;
+  const coatTail = box(0.48, 0.34, 0.26, matCoatDark);
+  coatTail.position.set(0, HIP_Y - 0.05, 0.02);
+  group.add(coatTail);
+  // 腰帶
+  const belt = box(0.5, 0.08, 0.32, matBelt);
+  belt.position.y = HIP_Y;
+  group.add(belt);
+  // 膠片腰包
+  const pouch = box(0.16, 0.16, 0.12, matFilm);
+  pouch.position.set(0.18, HIP_Y - 0.04, 0.18);
+  group.add(pouch);
+
+  // 頸 + 頭 + 髮
+  const neck = cyl(0.06, 0.07, 0.1, matSkin, 12);
+  neck.position.y = 1.6;
+  group.add(neck);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 16), matSkin);
+  head.scale.set(0.92, 1.05, 0.95);
+  head.position.y = 1.74;
   group.add(head);
-  // 腿
-  for (const sx of [-0.13, 0.13]) {
-    const leg = box(0.16, 0.7, 0.18, matPants);
-    leg.position.set(sx, 0.35, 0);
-    group.add(leg);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.18, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), matHair);
+  hair.position.y = 1.78;
+  group.add(hair);
+  // 鼻
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.07, 8), matSkin);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, 1.74, 0.16);
+  group.add(nose);
+
+  // 肩
+  for (const sx of [-1, 1]) {
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), matCoat);
+    shoulder.position.set(sx * 0.3, SHOULDER_Y, 0);
+    group.add(shoulder);
   }
-  // 手臂
-  const armL = box(0.13, 0.6, 0.15, matCoat);
-  armL.position.set(-0.32, 1.15, 0);
-  group.add(armL);
-  const armR = box(0.13, 0.6, 0.15, matCoat);
-  armR.position.set(0.32, 1.15, 0);
-  group.add(armR);
-  // 膠片剪刀（手持低位）
-  const blade = box(0.04, 0.34, 0.02, matScissor);
-  blade.position.set(0.4, 0.85, 0.1);
-  blade.rotation.z = 0.4;
-  group.add(blade);
-  const handle = cyl(0.03, 0.03, 0.16, matScissor, 10);
-  handle.position.set(0.36, 0.7, 0.1);
-  group.add(handle);
+
+  // 手臂（上臂 + 前臂）
+  const armL = buildArm(matCoat, matCoatDark, -1);
+  const armR = buildArm(matCoat, matCoatDark, 1);
+  group.add(armL, armR);
+
+  // 腿（大腿 + 小腿 + 靴）
+  for (const sx of [-1, 1]) {
+    const thigh = limb(matPants, 0.17, 0.4, 0.19, sx * 0.13, 0.55, 0);
+    group.add(thigh);
+    const shin = limb(matPants, 0.15, 0.38, 0.17, sx * 0.13, 0.22, 0);
+    group.add(shin);
+    const boot = box(0.17, 0.14, 0.24, matBoot);
+    boot.position.set(sx * 0.13, 0.07, 0.03);
+    group.add(boot);
+  }
+
+  // 膠片剪刀：兩片刀刃 + 指環
+  const bladeGeo = new THREE.BoxGeometry(0.035, 0.36, 0.018);
+  const bladeA = new THREE.Mesh(bladeGeo, matScissor);
+  bladeA.position.set(0.4, 0.92, 0.12);
+  bladeA.rotation.z = 0.35;
+  group.add(bladeA);
+  const bladeB = new THREE.Mesh(bladeGeo, matScissor);
+  bladeB.position.set(0.36, 0.9, 0.12);
+  bladeB.rotation.z = -0.25;
+  group.add(bladeB);
+  const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.014, 8, 16), matScissor);
+  ringA.position.set(0.34, 0.72, 0.12);
+  group.add(ringA);
+  const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.014, 8, 16), matScissor);
+  ringB.position.set(0.4, 0.7, 0.12);
+  group.add(ringB);
 
   const update = (elapsed: number) => {
-    // 待機呼吸微浮
+    // 待機呼吸 + 手臂輕擺
     group.position.y = Math.sin(elapsed * 1.6) * 0.02;
+    armL.rotation.z = Math.sin(elapsed * 1.2) * 0.05;
+    armR.rotation.z = -Math.sin(elapsed * 1.2) * 0.05;
   };
 
   return {group, update};
 }
 
-/** 片場假人剪影（警察道具），可用於場景占位，非真人 NPC。 */
+function buildArm(matUpper: THREE.Material, matLower: THREE.Material, side: number): THREE.Group {
+  const arm = new THREE.Group();
+  const upper = box(0.13, 0.3, 0.15, matUpper);
+  upper.position.y = -0.15;
+  arm.add(upper);
+  const fore = box(0.12, 0.28, 0.14, matLower);
+  fore.position.y = -0.42;
+  arm.add(fore);
+  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), matPBR({color: 0xc9a184, roughness: 0.65}));
+  hand.position.y = -0.58;
+  arm.add(hand);
+  arm.position.set(side * 0.32, SHOULDER_Y - 0.05, 0);
+  return arm;
+}
+
+/** 片場警察假人：制服、盔／帽、護具，狙擊手持長槍。 */
 export function buildDummy(kind: 'cop' | 'sniper'): ActorHandle {
   const group = new THREE.Group();
   group.name = `dummy-${kind}`;
 
-  const matUniform = matPBR({color: kind === 'sniper' ? 0x20262c : 0x27333f, roughness: 0.85, metalness: 0.05});
+  const matUniform = matPBR({color: kind === 'sniper' ? 0x232a30 : 0x2b3a48, roughness: 0.82, metalness: 0.06});
+  const matVest = matPBR({color: 0x18201f, roughness: 0.85, metalness: 0.05});
   const matDark = matPBR({color: 0x12151a, roughness: 0.9, metalness: 0});
+  const matCap = matPBR({color: 0x1a2026, roughness: 0.8, metalness: 0.08});
+  const matGun = matPBR({color: 0x1c1f23, roughness: 0.5, metalness: 0.7, envMapIntensity: 0.5});
+  const matSkin = matPBR({color: 0xb98f72, roughness: 0.7, metalness: 0});
 
-  const torso = box(0.5, 0.68, 0.26, matUniform);
-  torso.position.y = 1.12;
+  // 軀幹 + 防彈背心
+  const torso = box(0.5, 0.5, 0.28, matUniform);
+  torso.position.y = SHOULDER_Y - 0.05;
   group.add(torso);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), matDark);
-  head.position.y = 1.62;
+  const vest = box(0.52, 0.4, 0.3, matVest);
+  vest.position.set(0, SHOULDER_Y - 0.08, 0.02);
+  group.add(vest);
+
+  // 頭 + 帽
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), matSkin);
+  head.position.y = 1.66;
   group.add(head);
-  for (const sx of [-0.13, 0.13]) {
-    const leg = box(0.16, 0.68, 0.18, matDark);
-    leg.position.set(sx, 0.34, 0);
-    group.add(leg);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.1, 16), matCap);
+  cap.position.y = 1.76;
+  group.add(cap);
+  const brim = box(0.2, 0.03, 0.12, matCap);
+  brim.position.set(0, 1.72, 0.16);
+  group.add(brim);
+
+  // 手臂
+  for (const sx of [-1, 1]) {
+    const arm = box(0.13, 0.5, 0.15, matUniform);
+    arm.position.set(sx * 0.31, 1.1, 0);
+    group.add(arm);
   }
+
+  // 腿 + 靴
+  for (const sx of [-1, 1]) {
+    const leg = box(0.16, 0.6, 0.18, matDark);
+    leg.position.set(sx * 0.13, 0.36, 0);
+    group.add(leg);
+    const boot = box(0.17, 0.13, 0.23, matDark);
+    boot.position.set(sx * 0.13, 0.065, 0.03);
+    group.add(boot);
+  }
+
   if (kind === 'sniper') {
-    const rifle = box(0.06, 0.06, 0.7, matDark);
-    rifle.position.set(0.3, 1.2, 0.2);
+    const rifle = box(0.06, 0.08, 0.78, matGun);
+    rifle.position.set(0.3, 1.15, 0.22);
     group.add(rifle);
+    const scope = cyl(0.04, 0.04, 0.18, matGun, 10);
+    scope.rotation.x = Math.PI / 2;
+    scope.position.set(0.3, 1.22, 0.22);
+    group.add(scope);
   }
 
   const update = () => {};

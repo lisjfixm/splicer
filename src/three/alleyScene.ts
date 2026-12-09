@@ -266,8 +266,24 @@ export function buildAlleyScene(scene: THREE.Scene): AlleySceneHandle {
     root.add(plume);
   }
 
+  // ---------- 雨絲粒子 ----------
+  const RAIN_COUNT = 120;
+  const rainPos = new Float32Array(RAIN_COUNT * 3);
+  const rainSpeed = new Float32Array(RAIN_COUNT);
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    rainPos[i * 3] = (Math.random() - 0.5) * FLOOR_W;
+    rainPos[i * 3 + 1] = Math.random() * WALL_H;
+    rainPos[i * 3 + 2] = (Math.random() - 0.5) * FLOOR_D;
+    rainSpeed[i] = 6 + Math.random() * 4;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  const rainMat = new THREE.LineBasicMaterial({color: 0x9db8d8, transparent: true, opacity: 0.35});
+  const rain = new THREE.LineSegments(rainGeo, rainMat);
+  root.add(rain);
+
   // ---------- 動態 ----------
-  const update = (elapsed: number, _delta: number) => {
+  const update = (elapsed: number, delta: number) => {
     // 薄霧漂移呼吸
     for (const plume of fogPlumes) {
       const phase = plume.userData.phase as number;
@@ -278,6 +294,17 @@ export function buildAlleyScene(scene: THREE.Scene): AlleySceneHandle {
     // 霓虹輕微脈動
     pinkNeon.intensity = 0.55 + Math.sin(elapsed * 2.2) * 0.1;
     greenNeon.intensity = 0.45 + Math.cos(elapsed * 1.8) * 0.08;
+    // 雨絲下落
+    const pos = rainGeo.attributes.position.array as Float32Array;
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      pos[i * 3 + 1] -= rainSpeed[i] * delta;
+      if (pos[i * 3 + 1] < 0) {
+        pos[i * 3] = (Math.random() - 0.5) * FLOOR_W;
+        pos[i * 3 + 1] = WALL_H;
+        pos[i * 3 + 2] = (Math.random() - 0.5) * FLOOR_D;
+      }
+    }
+    rainGeo.attributes.position.needsUpdate = true;
   };
 
   const dispose = () => {
