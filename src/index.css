@@ -33,4 +33,70 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  .kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid #2b403c;
+    background: #101b19;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #d1fae5;
+  }
+}
+
+@keyframes floatUpFade {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.96);
+  }
+}
+
+.animate-float-up {
+  animation: floatUpFade 0.88s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes hurtFlash {
+  0% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-hurt-flash {
+  animation: hurtFlash 0.38s ease-out forwards;
+}
+
+/* 抽格慢動作 35mm 膠片齒孔邊框 */
+.film-sprocket-border {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(251, 191, 36, 0.55) 0px,
+      rgba(251, 191, 36, 0.55) 14px,
+      transparent 14px,
+      transparent 28px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      rgba(251, 191, 36, 0.55) 0px,
+      rgba(251, 191, 36, 0.55) 14px,
+      transparent 14px,
+      transparent 28px
+    );
+  background-size: 10px 100%, 10px 100%;
+  background-position: left 8px top 0, right 8px top 0;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 80px rgba(56, 189, 248, 0.22);
 }

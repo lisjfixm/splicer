@@ -1,0 +1,131 @@
+# 神剪手 SPLICER v0.6.0（杜比全景聲母帶典藏版）超級自主升級計畫（10 大任務 × 11 子任務 = 110 項）
+
+## 大任務 1：深度細微缺陷修復與 v6 存檔相容強化
+- [x] 1.1 修復 `plugins.ts` `applyPlugin` 補償 Reel 硬夾於 `PLAYER.MAX_REEL` 而忽略純銀片盤 `150` 上限的 Bug
+- [x] 1.2 修復 `plugins.ts` `applyPlugin` 計算 `maxHpBonus` 未納入 `glassStar` 契約 0.75x 與 `stuntMaster` 協同的 Bug
+- [x] 1.3 修復 `simulation.ts` `triggerDash` 衝刺冷卻寫死未隨 `wire` 流派（-25%）與 `montage` 架式（-15%）縮短的 Bug
+- [x] 1.4 修復 `stage.ts` 互動道具缺少逐幀動態更新的問題，為 `imax_projector`、`film_crane` 與 `dolby_console` 接上即時 3D 動畫
+- [x] 1.5 更新 `APP_VERSION = '0.6.0'` 與 `package.json`、`index.html`、`scripts/build-singlefile.mjs`
+- [x] 1.6 升級 `SAVE_KEY = 'splicer-save-v6'` 並相容遷移 `v5/v4/v3/v2/v1` 舊存檔
+- [x] 1.7 於 `normalizeSave` 完整還原 `v6Stats`、`atmosSync` 架式與新增遺物／道具／彈道
+- [x] 1.8 確保 `VALID_STANCES`、`VALID_PROP_KINDS`、`VALID_PROJ_KINDS`、`VALID_RELICS`、`VALID_SHOP_ITEMS` 同步更新
+- [x] 1.9 驗證 `continueEndlessMode` 跨輪次正確保留 v6 遺物與統計並刷新所有機關
+- [x] 1.10 確保所有舊版測試套件維持向後相容
+- [x] 1.11 撰寫針對 `applyPlugin` 與 `triggerDash` 修復的專屬回歸測試
+
+## 大任務 2：第四剪刀架式「杜比聲場共鳴」與母帶共鳴連攜
+- [x] 2.1 於 `types.ts` 擴充 `ScissorsStance` 加入 `atmosSync`（杜比聲場共鳴）
+- [x] 2.2 於 `constants.ts` 定義 `atmosSync` 架式規格（紫青刃光 `0xa855f7`、球槽 +1、範圍 +20%、開局贈 `atmos_bass`）
+- [x] 2.3 於 `plugins.ts` `resolveCombatModifiers` 串接 `atmosSync` 的 `+1` 球槽與 `+20%` 範圍加成
+- [x] 2.4 於 `simulation.ts` `createInitialGameState` 讓 `atmosSync` 開局持有 `atmos_bass` 音效球
+- [x] 2.5 於 `simulation.ts` `useOrb` 實作 `atmosSync` 施放音效球額外回復 +12 Reel 與 +10% 終極充能
+- [x] 2.6 實作「杜比母帶共鳴（Atmos Surge）」：連擊達 20 層（A 級）以上施放音效球或機關時額外觸發 +25% 增傷並累計 `v6Stats.atmosSurges`
+- [x] 2.7 於 `types.ts` 新增 `RunStatsV6`（`atmosSurges`、`atmosBassCast`、`colorGradesCast`、`consolesTriggered`）
+- [x] 2.8 於 `App.tsx` 標題畫面與架式選擇器無縫展示 4 大剪刀架式
+- [x] 2.9 確保切換 `atmosSync` 時主角 3D 剪刀發光刃即時變換為紫青光效
+- [x] 2.10 確保 `atmosSync` 與所有契約詞綴、Boss Rush 與無盡模式相容
+- [x] 2.11 撰寫 `atmosSync` 架式與母帶共鳴單元測試
+
+## 大任務 3：新增 2 種專屬非人形 3D 敵人（擴充至 16 種敵人）
+- [x] 3.1 於 `types.ts` 新增 `boom_operator`（重裝收音坦克）與 `lighting_rig`（高空追光燈塔）敵人類型
+- [x] 3.2 於 `types.ts` 新增 `subwooferRing`（重低音震波環）與 `strobeBolt`（爆閃追光彈）彈道類型
+- [x] 3.3 於 `catalog.ts` 配置 `boom_operator`（金屬材質、高血量、掉落 `atmos_bass`）數值與戰術提示
+- [x] 3.4 於 `catalog.ts` 配置 `lighting_rig`（玻璃材質、三發扇形爆閃彈、掉落 `color_grade`）數值與戰術提示
+- [x] 3.5 於 `simulation.ts` 將 `boom_operator(7.6m)` 與 `lighting_rig(9.2m)` 納入 `RANGED_RANGE`
+- [x] 3.6 於 `simulation.ts` 實作 `boom_operator` 發射大範圍 `subwooferRing` 與 `lighting_rig` 三發扇形 `strobeBolt` AI
+- [x] 3.7 於 `stages.ts` 1-2、1-3、1-6 節點平衡配置 `boom_operator` 與 `lighting_rig`
+- [x] 3.8 驗證新敵人完整受材質反應矩陣（金屬／玻璃 2.0x–3.0x 弱點）約束
+- [x] 3.9 驗證新彈道可被跳剪刪彈、黑膠反彈與終極一刀清除
+- [x] 3.10 更新剪輯台圖鑑自動呈現 16 種敵人
+- [x] 3.11 撰寫 `boom_operator` 與 `lighting_rig` AI 單元測試
+
+## 大任務 4：新增 2 種音效球（14 種）與第 7 種互動道具（杜比全景聲混音台）
+- [x] 4.1 於 `constants.ts` 新增 `atmos_bass`（杜比低音砲震波）音效球定義
+- [x] 4.2 於 `constants.ts` 新增 `color_grade`（調色台時間凝結）音效球定義
+- [x] 4.3 於 `simulation.ts` `useOrb` 實作 `atmos_bass`：7.8m 爆炸 72 傷＋2.2s 定身＋擊退 2.2m＋4.5m 清彈＋Boss +24 破防
+- [x] 4.4 於 `simulation.ts` `useOrb` 實作 `color_grade`：6.8m 電擊 48 傷＋3.5s 定身＋4s 易碎＋1.8s 慢動作＋回 18 Reel
+- [x] 4.5 於 `types.ts` 新增第 7 種場景道具 `dolby_console`（杜比全景聲混音台）
+- [x] 4.6 於 `catalog.ts` 4 大片場關卡配置 `dolby_console` 互動點位
+- [x] 4.7 於 `simulation.ts` `interactNearestProp` 實作 `dolby_console`：8.0m 電擊 62 傷＋3s 靜音＋+25 Reel＋+20 護盾＋+18% 終極＋Boss +28 破防
+- [x] 4.8 於 `simulation.ts` 累計 `v6Stats.atmosBassCast`、`colorGradesCast`、`consolesTriggered`
+- [x] 4.9 更新補給站 `rareOrb` 抽池納入 `atmos_bass` 與 `color_grade`
+- [x] 4.10 新增第 7 款片場補給站商品 `atmosTuning`（全景聲母帶調校）
+- [x] 4.11 撰寫新音效球、混音台道具與新商品自動化測試
+
+## 大任務 5：3D 模型工藝全面升級與動態機關動畫
+- [x] 5.1 於 `src/three/actors.ts` 打造專屬非人形 `buildBoomTank()`：雙履帶底盤、雙側脈動重低音單體、可動伸縮吊桿臂＋絨毛防風罩麥克風＋紅光震波預警環
+- [x] 5.2 於 `src/three/actors.ts` 打造專屬非人形 `buildLightingRig()`：懸浮三角桁架光輪、三聯高亮度追光燈頭＋體積光錐、旋轉核心渦輪與爆閃預警
+- [x] 5.3 升級 `buildPlayer()`：新增背部雙翼「杜比聲學穩定翼（Atmos Rear Fins）」，隨連擊發光呼吸
+- [x] 5.4 於 `src/three/alleyScene.ts` 打造第 7 種 3D 互動道具 `dolby_console`（傾斜電動推桿混音台、跳動 VU 電平燈柱、雙監聽喇叭、全息音浪拱環）
+- [x] 5.5 為 `buildInteractivePropModel()` 實作逐幀 `update` 回呼，驅動 70mm 雙片盤旋轉、混音台 VU 電平跳動與搖臂錄影燈閃爍
+- [x] 5.6 於 `src/three/stage.ts` 每幀呼叫所有場上互動道具的 `view.update?.(elapsed, delta)`
+- [x] 5.7 於 `src/three/stage.ts` 新增 `subwooferRing`（琥珀擴散圓環）與 `strobeBolt`（青白星芒光柱）3D 彈道模型
+- [x] 5.8 於 `src/three/stage.ts` 新增 `atmos_bass` 與 `color_grade` 音效球 3D 顏色光球
+- [x] 5.9 於 `src/three/stage.ts` 新增 `cueAtmosBass`、`cueColorGrade`、`cueConsole` 專屬粒子與震屏特效
+- [x] 5.10 確認所有新增 3D 幾何體／材質均由 `disposeSceneRoot` 完整釋放，無記憶體洩漏
+- [x] 5.11 確認 3D 構圖清晰不雜亂，敵我彈道與道具辨識度極高
+
+## 大任務 6：構築深度擴充（86 外掛、14 流派協同、10 金像獎遺物）
+- [x] 6.1 於 `types.ts` 新增 `atmos`（杜比全景流）與 `colorist`（大師調色流）流派協同 ID（總計 14 流派）
+- [x] 6.2 於 `types.ts` 新增 `dolby_badge`（杜比認證銘牌）與 `color_wheel`（調色盤旋鈕）遺物 ID（總計 10 件遺物）
+- [x] 6.3 於 `constants.ts` 定義 `RELIC_CATALOG` 第 9、10 件遺物與 `SYNERGY_DEFS` 第 13、14 流派
+- [x] 6.4 於 `plugins.ts` 新增 12 款全新濾鏡插件（`91`–`102`，總計 86 款）
+- [x] 6.5 於 `plugins.ts` `resolveCombatModifiers` 串接 `atmos`、`colorist` 流派協同與 `dolby_badge` 球槽 +1 加成
+- [x] 6.6 於 `simulation.ts` 串接 `atmos` 3 件套（施放音效球額外 +15 Reel 與 +12 護盾）
+- [x] 6.7 於 `simulation.ts` 串接 `colorist` 2/3 件套（慢動作延長 +1.0s、定身延長 +0.8s、攻擊與暴擊增幅）
+- [x] 6.8 於 `simulation.ts` 串接 `dolby_badge` 遺物（觸發片場道具額外回 +12 HP 與 +12 護盾）
+- [x] 6.9 於 `simulation.ts` 串接 `color_wheel` 遺物（進入慢動作或施放終極一刀回 +25 Reel 並掛全場 3s 易碎）
+- [x] 6.10 確保 `grantRandomRelic` 與 `rollChoices` 自動支援 10 遺物與 86 插件
+- [x] 6.11 撰寫新流派協同與新遺物聯動單元測試
+
+## 大任務 7：Web Audio 杜比全景聲合成音效擴充
+- [x] 7.1 於 `src/three/audio.ts` 新增 `atmosBass`（55Hz 重低音下潛＋共鳴掃頻）
+- [x] 7.2 於 `src/three/audio.ts` 新增 `colorGrade`（晶體琶音＋時間凝結降調）
+- [x] 7.3 於 `src/three/audio.ts` 新增 `consolePulse`（多頻段全景聲和弦掃描）
+- [x] 7.4 於 `App.tsx` 串接 `atmos_bass`、`color_grade` 與 `dolby_console` 的專屬音效與特效
+- [x] 7.5 確認所有新音效受全域靜音按鈕與音量總線控制
+- [x] 7.6 平衡峰值增益避免多目標觸發破音
+- [x] 7.7 確認無任何外部音檔資源，100% 純 Web Audio 離線合成
+- [x] 7.8 確認未解鎖 AudioContext 下安全降級
+- [x] 7.9 確認音效觸發與 3D 視覺震屏同步無延遲
+- [x] 7.10 確認 `cueProp` 自動派發 `dolby_console` 專屬特效
+- [x] 7.11 通過 TypeScript 靜態型別檢驗
+
+## 大任務 8：零 Emoji 純向量 UI/UX 升級（52 枚 SVG 圖示、清爽介面）
+- [x] 8.1 於 `src/components/Icons.tsx` 擴充至 52 枚純向量 SVG 圖示（新增 `console`、`tank`、`strobe`、`waveform`）
+- [x] 8.2 於 `src/components/TacticalRadar.tsx` 新增 `boom_operator`、`lighting_rig` 與 `dolby_console` 專屬純向量雷達標記
+- [x] 8.3 於 `src/components/EditorDrawer.tsx` 更新 v0.6.0 片場道具說明（含杜比全景聲混音台）與 3D 模型工藝展示（收音坦克、追光燈塔、主角聲學翼）
+- [x] 8.4 於 `src/App.tsx` 更新標題徽章為「v0.6.0 杜比全景聲母帶典藏版」並支援 4 大剪刀架式選擇
+- [x] 8.5 於 `src/App.tsx` 結算畫面新增 v0.6.0 數據列（母帶共鳴／混音台觸發）
+- [x] 8.6 確保戰場 HUD 維持極簡低遮擋構圖，畫面絕不混亂
+- [x] 8.7 確保所有元件與文字維持 100% 零 Emoji
+- [x] 8.8 確保 4 欄架式選擇與 7 款補給商品於桌面與行動端排版均勻
+- [x] 8.9 確保雷達、血條、導演指令膠囊與 Action Dock 互不重疊
+- [x] 8.10 檢查所有按鈕提示與圖示語義一致
+- [x] 8.11 確保圖鑑與成就分頁自動反映 16 敵／14 球／7 道具／10 遺物／86 外掛／14 流派／64 成就
+
+## 大任務 9：導演成就擴充（64 項）與完整自動化測試套件
+- [x] 9.1 於 `src/game/achievements.ts` 新增 8 項 v0.6.0 導演成就（總計 64 項）
+- [x] 9.2 新建 `src/game/v060.test.ts` 涵蓋全部 v0.6.0 新系統與回歸修復驗證
+- [x] 9.3 將 `src/game/v060.test.ts` 加入 `package.json` `npm test` 測試腳本
+- [x] 9.4 測試 `applyPlugin` 回歸修復（純銀片盤 150 Reel 上限與 `glassStar` HP 上限）
+- [x] 9.5 測試 `triggerDash` 回歸修復（`wire` 流派與 `montage` 架式衝刺冷卻縮短）
+- [x] 9.6 測試 `atmosSync` 第 4 架式與 20 連擊母帶共鳴增傷
+- [x] 9.7 測試 `boom_operator` 與 `lighting_rig` 新敵人 AI 與彈道生成
+- [x] 9.8 測試 `atmos_bass`、`color_grade` 新音效球與 `dolby_console` 第 7 互動道具
+- [x] 9.9 測試 `atmos`/`colorist` 新流派、`dolby_badge`/`color_wheel` 新遺物與 `atmosTuning` 第 7 商品
+- [x] 9.10 測試 64 項成就與 v5 → v6 存檔無縫升級
+- [x] 9.11 執行全套 10 份測試套件確認 100% 通過
+
+## 大任務 10：最終靜態檢驗、零 Emoji 稽核、無 CDN 單檔打包與交付
+- [x] 10.1 執行 `npm run lint`（`tsc --noEmit`）確認 0 錯誤
+- [x] 10.2 執行完整 `npm test` 確認 0 失敗
+- [x] 10.3 執行嚴格 Python Unicode Emoji 稽核掃描 `src/` 與 `index.html`，確認 0 命中
+- [x] 10.4 執行 `npm run build:single` 產出 100% 零 CDN 單檔 `splicer_v0.6.0.html`
+- [x] 10.5 驗證 `splicer_v0.6.0.html` 外部 CDN 引用為 0 且 Emoji 為 0
+- [x] 10.6 標記全部 110 項子任務完成並輸出 `ROADMAP_v0.6.0.txt` 至專案目錄
+- [x] 10.7 打包完整原始碼壓縮檔 `splicer_v0.6.0_source.zip`（排除 `node_modules`、`.git`、`dist`）
+- [x] 10.8 透過 `google:show_file` 展示 `splicer_v0.6.0.html` 於右側畫布
+- [x] 10.9 透過 `google:show_file` 提供 `splicer_v0.6.0_source.zip` 下載
+- [x] 10.10 更新長期記憶 `topics/splicer` 至 `v0.6.0`
+- [x] 10.11 提交簡潔繁體中文升級報告

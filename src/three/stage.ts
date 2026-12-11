@@ -1,13 +1,24 @@
 import * as THREE from 'three';
-import {buildAlleyScene, type AlleySceneHandle} from './alleyScene';
-import {buildDummy, buildPlayer, type ActorHandle} from './actors';
+import {buildAlleyScene, buildInteractivePropModel, buildStageDecor, type AlleySceneHandle} from './alleyScene';
+import {buildCloneActor, buildDummy, buildLunchboxModel, buildPipModel, buildPlayer, type ActorHandle} from './actors';
 import {disposeSceneRoot} from './disposeUtils';
 import {createPlayerMoveState, InputController, stepPlayerMove, type PlayerMoveState} from './input';
-import {matPBR, neonSignTex} from './venueKit';
+import {matPBR} from './venueKit';
 import {FxPool} from './fx';
 import {audio} from './audio';
-import type {CloneState, EnemyState, EnemyKind, GameState, OrbDrop, PipSlot} from '../game/types';
-import {MELEE} from '../game/constants';
+import type {
+  CloneState,
+  EnemyKind,
+  EnemyState,
+  GameState,
+  LunchboxDrop,
+  OrbDrop,
+  PipSlot,
+  ProjectileState,
+  StagePropKind,
+  StagePropState,
+} from '../game/types';
+import {MELEE, PLAYER, STANCE_DEFS} from '../game/constants';
 
 /** 檢測當前瀏覽器是否能建立 WebGL 2 / 1 上下文。 */
 export function webglAvailable(): boolean {
@@ -23,7 +34,6 @@ export function webglAvailable(): boolean {
   }
 }
 
-/** 音效球配色（依 §5.1 球種）。 */
 const ORB_COLORS: Record<string, number> = {
   shotgun: 0xffb020,
   brake: 0x6ec6ff,
@@ -31,6 +41,14 @@ const ORB_COLORS: Record<string, number> = {
   laugh: 0xff8ad1,
   nuke: 0xff5533,
   mute: 0x9aa0a6,
+  thunder: 0x38bdf8,
+  rewind: 0xc084fc,
+  spotlight_beam: 0xfef08a,
+  vinyl_scratch: 0xf472b6,
+  imax_flare: 0x22d3ee,
+  cut_reel: 0xfb7185,
+  atmos_bass: 0xa855f7,
+  color_grade: 0x67e8f9,
 };
 
 function orbColor(orbId: string): number {
@@ -43,11 +61,18 @@ interface EnemyView {
   handle: ActorHandle;
   x: number;
   z: number;
+  prevX: number;
+  prevZ: number;
+  hp: number;
+  maxHp: number;
+  stagger: number;
+  staggered: number;
   targetAlive: boolean;
-  death: number; // 0 站立 → 1 倒地
-  flash: number; // 命中閃光計時
+  death: number;
+  flash: number;
   mats: THREE.MeshStandardMaterial[];
   baseEmissive: number[];
+  baseEmissiveIntensity: number[];
   frozen: number;
   fragile: number;
   silenced: number;
@@ -57,13 +82,15 @@ interface EnemyView {
 interface OrbView {
   id: string;
   orbId: string;
-  mesh: THREE.Mesh;
+  group: THREE.Group;
+  core: THREE.Mesh;
+  ringA: THREE.Mesh;
+  ringB: THREE.Mesh;
   x: number;
   z: number;
   ttl: number;
   phase: number;
   mat: THREE.MeshStandardMaterial;
-  /** 出生彈跳進度 0 → 1 */
   birth: number;
 }
 
@@ -71,19 +98,41 @@ interface CloneView {
   id: string;
   group: THREE.Group;
   mat: THREE.MeshStandardMaterial;
+  update: (elapsed: number, delta: number) => void;
   x: number;
   z: number;
+  facing: number;
   phase: number;
 }
 
 interface PipView {
   id: string;
-  mesh: THREE.Mesh;
-  mat: THREE.MeshStandardMaterial;
+  group: THREE.Group;
   x: number;
   z: number;
   phase: number;
   prefabId: string;
+}
+
+interface ProjectileView {
+  id: string;
+  kind: ProjectileState['kind'];
+  mesh: THREE.Mesh;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+}
+
+interface PropView {
+  id: string;
+  kind: StagePropKind;
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  x: number;
+  z: number;
+  used: boolean;
+  update?: (elapsed: number, delta: number) => void;
 }
 
 function damp(current: number, target: number, lambda: number, dt: number): number {
@@ -97,7 +146,6 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
   return current + diff * Math.min(1, lambda * dt);
 }
 
-/** 出生彈跳曲線：0 → 1 的回彈 easeOutBack。 */
 function easeOutBack(t: number): number {
   const c1 = 1.70158;
   const c3 = c1 + 1;
@@ -105,9 +153,9 @@ function easeOutBack(t: number): number {
 }
 
 /**
- * 舞台控制器：場景渲染、相機、光影、角色掛載與玩家操作迴圈。
- * 鏡頭為第三人稱環繞跟隨：方位角/俯角/視距可由鍵盤、滑鼠滾輪或觸拖調整。
- * 敵人與音效球占位由 game 層狀態透過 syncEnemies / syncOrbs 同步進來。
+ * 舞台控制器（v0.2.0）：
+ * 支援暫停鎖定、主選單動態環繞鏡頭、鏡頭震動、打擊頓幀、輔助鎖敵、
+ * 3D 遠程彈道、片場互動道具、全息影分身、高精細畫中畫模型與頭頂 3D 血條。
  */
 export class Stage {
   private renderer: THREE.WebGLRenderer;
@@ -117,6 +165,11 @@ export class Stage {
   private player: ActorHandle | null = null;
   private enemies = new Map<string, EnemyView>();
   private orbs = new Map<string, OrbView>();
+  private clones = new Map<string, CloneView>();
+  private pips = new Map<string, PipView>();
+  private projectiles = new Map<string, ProjectileView>();
+  private props = new Map<string, PropView>();
+  private lunchboxes = new Map<string, {group: THREE.Group; x: number; z: number; phase: number}>();
   private timer = new THREE.Timer();
   private raf = 0;
   private container: HTMLElement;
@@ -126,24 +179,24 @@ export class Stage {
   private input = new InputController();
   private move: PlayerMoveState = createPlayerMoveState();
   private fx: FxPool | null = null;
-  private clones = new Map<string, CloneView>();
-  private pips = new Map<string, PipView>();
   private decor: THREE.Group | null = null;
-  /** 最近一次普攻事件時間戳（供 HUD／game 層訂閱）。 */
   public lastAttackAt = 0;
 
-  // 由 game 層狀態快取的視覺驅動值（規則判定仍在 game 層）
   private lastCombo = 0;
   private bossPhase = 0;
   private slowmoOn = false;
-  /** 玩家移速倍率（來自插件修正值，預設 1）。 */
   private speedScale = 1;
+  private paused = false;
+  private demoOrbit = false;
+  private autoAim = true;
+  private cameraSensitivity = 1;
+  private shakeIntensity = 0;
+  private hitstopTimer = 0;
+  private prevPlayerPos = {x: 0, z: 4};
 
-  /** 戰鬥回呼：普攻（含三段編號）／衝刺，由 React 層接線 game 邏輯。 */
   public onAttack: ((sequence: 0 | 1 | 2) => void) | null = null;
   public onDash: (() => void) | null = null;
 
-  // 觸拖環視狀態
   private dragging = false;
   private lastPointer = {x: 0, y: 0};
   private pinchDist = 0;
@@ -154,19 +207,19 @@ export class Stage {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.38;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x07090f);
-    this.scene.fog = new THREE.Fog(0x0a0e18, 12, 30);
+    this.scene.fog = new THREE.Fog(0x0e1526, 18, 42);
     this.applyEnvironment();
 
     this.camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 100);
-    this.camera.position.set(0, 3.4, 8.5);
+    this.camera.position.set(0, 3.6, 8.8);
     this.camera.lookAt(0, 1.2, -2);
 
     this.bindPointer();
@@ -175,15 +228,14 @@ export class Stage {
     this.loop();
   }
 
-  /** 生成簡易室內環境反射，提升金屬與濕地反光層次。 */
   private applyEnvironment(): void {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0d121c);
-    const fill = new THREE.DirectionalLight(0x88a6d8, 1.2);
+    const fill = new THREE.DirectionalLight(0x88a6d8, 1.3);
     fill.position.set(3, 6, 2);
     envScene.add(fill);
-    const warm = new THREE.DirectionalLight(0xffd9a0, 0.6);
+    const warm = new THREE.DirectionalLight(0xffd9a0, 0.7);
     warm.position.set(-3, 4, -2);
     envScene.add(warm);
     const envTex = pmrem.fromScene(envScene, 0.04).texture;
@@ -194,16 +246,48 @@ export class Stage {
 
   private mount(): void {
     this.alley = buildAlleyScene(this.scene);
-
     this.player = buildPlayer();
     this.player.group.position.set(this.move.x, 0, this.move.z);
     this.scene.add(this.player.group);
-
     this.fx = new FxPool(this.scene);
     this.syncDecor('act1-1');
   }
 
-  /** 依 game 層敵人狀態重建／更新占位假人（新增補建、消失移除）。 */
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.input.setDisabled(paused || this.demoOrbit);
+    if (paused) this.dragging = false;
+  }
+
+  resetCamera(): void {
+    this.input.resetCamera();
+  }
+
+  setStanceColor(hex: number): void {
+    this.player?.setBladeColor?.(hex);
+  }
+
+  setDemoOrbit(on: boolean): void {
+    this.demoOrbit = on;
+    this.input.setDisabled(on || this.paused);
+  }
+
+  setAutoAim(on: boolean): void {
+    this.autoAim = on;
+  }
+
+  setCameraSensitivity(v: number): void {
+    this.cameraSensitivity = Math.max(0.4, Math.min(2.2, v));
+  }
+
+  shake(amount: number): void {
+    this.shakeIntensity = Math.min(0.65, Math.max(this.shakeIntensity, amount));
+  }
+
+  hitstop(seconds: number): void {
+    this.hitstopTimer = Math.max(this.hitstopTimer, seconds);
+  }
+
   syncEnemies(enemies: EnemyState[]): void {
     const seen = new Set<string>();
     for (const e of enemies) {
@@ -219,11 +303,18 @@ export class Stage {
           handle,
           x: e.x,
           z: e.z,
+          prevX: e.x,
+          prevZ: e.z,
+          hp: e.hp,
+          maxHp: e.maxHp,
+          stagger: e.stagger ?? 0,
+          staggered: e.staggered ?? 0,
           targetAlive: e.alive,
           death: e.alive ? 0 : 1,
           flash: 0,
           mats: handle.materials,
           baseEmissive: handle.materials.map((m) => m.emissive.getHex()),
+          baseEmissiveIntensity: [...handle.baseEmissiveIntensity],
           frozen: e.frozen,
           fragile: e.fragile,
           silenced: e.silenced,
@@ -234,6 +325,10 @@ export class Stage {
       view.kind = e.kind;
       view.x = e.x;
       view.z = e.z;
+      view.hp = e.hp;
+      view.maxHp = e.maxHp;
+      view.stagger = e.stagger ?? 0;
+      view.staggered = e.staggered ?? 0;
       view.targetAlive = e.alive;
       view.frozen = e.frozen;
       view.fragile = e.fragile;
@@ -248,25 +343,31 @@ export class Stage {
     }
   }
 
-  /** 依 game 層音效球狀態重建／更新漂浮占位球。 */
   syncOrbs(orbs: OrbDrop[]): void {
     const seen = new Set<string>();
     for (const o of orbs) {
       seen.add(o.id);
       let view = this.orbs.get(o.id);
       if (!view) {
+        const col = orbColor(o.orbId);
         const mat = matPBR({
-          color: orbColor(o.orbId),
-          emissive: orbColor(o.orbId),
-          emissiveIntensity: 0.7,
-          roughness: 0.3,
-          metalness: 0.1,
+          color: col,
+          emissive: col,
+          emissiveIntensity: 0.85,
+          roughness: 0.25,
+          metalness: 0.2,
+          transparent: true,
         });
-        mat.transparent = true;
-        const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 1), mat);
-        mesh.position.set(o.x, 0.6, o.z);
-        this.scene.add(mesh);
-        view = {id: o.id, orbId: o.orbId, mesh, x: o.x, z: o.z, ttl: o.ttl, phase: Math.random() * Math.PI * 2, mat, birth: 0};
+        const group = new THREE.Group();
+        const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 1), mat);
+        const ringMat = new THREE.MeshBasicMaterial({color: col, transparent: true, opacity: 0.65, side: THREE.DoubleSide});
+        const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.014, 6, 20), ringMat);
+        const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.014, 6, 20), ringMat);
+        ringB.rotation.x = Math.PI / 2;
+        group.add(core, ringA, ringB);
+        group.position.set(o.x, 0.65, o.z);
+        this.scene.add(group);
+        view = {id: o.id, orbId: o.orbId, group, core, ringA, ringB, x: o.x, z: o.z, ttl: o.ttl, phase: Math.random() * Math.PI * 2, mat, birth: 0};
         this.orbs.set(o.id, view);
       }
       view.x = o.x;
@@ -275,82 +376,148 @@ export class Stage {
     }
     for (const [id, view] of this.orbs) {
       if (!seen.has(id)) {
-        // 拾取／消散離場：於最後位置爆出粒子與光環，再釋放占位
         if (this.fx) {
           const color = orbColor(view.orbId);
-          this.fx.burst(view.x, 0.6, view.z, color, 10, 2.4);
-          this.fx.burstRing(view.x, 0.5, view.z, color, 0.9);
+          this.fx.burst(view.x, 0.6, view.z, color, 12, 2.6);
+          this.fx.burstRing(view.x, 0.5, view.z, color, 0.95);
         }
-        disposeSceneRoot(view.mesh, this.scene);
+        disposeSceneRoot(view.group, this.scene);
         this.orbs.delete(id);
       }
     }
   }
 
-  /** 指定敵人播放一次命中閃光；暴擊金色大團，普通命中紅／青小團，連擊層級放大粒子。 */
-  flashEnemy(enemyId: string, crit = false): void {
-    const view = this.enemies.get(enemyId);
-    if (!view) return;
-    view.flash = 1;
-    if (this.fx) {
-      const comboBonus = this.lastCombo >= 10 ? 4 : this.lastCombo >= 5 ? 2 : 0;
-      const count = (crit ? 18 : 10) + comboBonus;
-      const speed = (crit ? 4 : 2.5) + Math.min(1, this.lastCombo / 30);
-      // 暴擊金團；普通命中以紅為主，高連擊疊一團青色粒子
-      this.fx.burst(view.x, 1.1, view.z, crit ? 0xffd166 : 0xff5566, count, speed);
-      if (!crit && this.lastCombo >= 10) {
-        this.fx.burst(view.x, 1.1, view.z, 0x9be8ff, Math.ceil(count / 2), speed * 0.8);
+  syncProjectiles(projectiles: ProjectileState[]): void {
+    const seen = new Set<string>();
+    for (const p of projectiles) {
+      seen.add(p.id);
+      let view = this.projectiles.get(p.id);
+      if (!view) {
+        const color =
+          p.kind === 'sniper'
+            ? 0xff2244
+            : p.kind === 'bossBlade'
+              ? 0xfbbf24
+              : p.kind === 'imaxBeam'
+                ? 0x22d3ee
+                : p.kind === 'subwooferRing'
+                  ? 0xa855f7
+                  : p.kind === 'strobeBolt'
+                    ? 0x67e8f9
+                : p.kind === 'sonicWave'
+                  ? 0xc084fc
+                : p.kind === 'dronePulse'
+                  ? 0x38bdf8
+                  : p.kind === 'fireball'
+                    ? 0xf97316
+                    : 0xff922b;
+        const geo =
+          p.kind === 'sniper' || p.kind === 'dronePulse' || p.kind === 'imaxBeam' || p.kind === 'strobeBolt'
+            ? new THREE.CylinderGeometry(0.04, 0.04, 0.72, 8)
+            : p.kind === 'bossBlade'
+              ? new THREE.TorusGeometry(0.28, 0.055, 6, 14, Math.PI * 1.3)
+              : p.kind === 'sonicWave' || p.kind === 'subwooferRing'
+                ? new THREE.TorusGeometry(0.34, 0.055, 8, 20)
+                : new THREE.SphereGeometry(0.11, 10, 8);
+        const mat = new THREE.MeshBasicMaterial({color});
+        const mesh = new THREE.Mesh(geo, mat);
+        if (p.kind === 'sniper' || p.kind === 'dronePulse' || p.kind === 'imaxBeam' || p.kind === 'strobeBolt') mesh.rotation.x = Math.PI / 2;
+        if (p.kind === 'bossBlade' || p.kind === 'sonicWave' || p.kind === 'subwooferRing') mesh.rotation.x = Math.PI / 2;
+        mesh.position.set(p.x, 1.05, p.z);
+        this.scene.add(mesh);
+        view = {id: p.id, kind: p.kind, mesh, x: p.x, z: p.z, vx: p.vx, vz: p.vz};
+        this.projectiles.set(p.id, view);
+      }
+      view.x = p.x;
+      view.z = p.z;
+      view.vx = p.vx;
+      view.vz = p.vz;
+    }
+    for (const [id, view] of this.projectiles) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.mesh, this.scene);
+        this.projectiles.delete(id);
       }
     }
   }
 
-  /** 同步影分身占位（半透明青色複製體）。 */
+  syncProps(stageProps: StagePropState[]): void {
+    const seen = new Set<string>();
+    for (const p of stageProps) {
+      if (p.used) continue;
+      seen.add(p.id);
+      let view = this.props.get(p.id);
+      if (!view) {
+        const {group, ring, update} = buildInteractivePropModel(p.kind);
+        group.position.set(p.x, 0, p.z);
+        this.scene.add(group);
+        view = {id: p.id, kind: p.kind, group, ring, x: p.x, z: p.z, used: p.used, update};
+        this.props.set(p.id, view);
+      }
+      view.used = p.used;
+    }
+    for (const [id, view] of this.props) {
+      if (!seen.has(id)) {
+        disposeSceneRoot(view.group, this.scene);
+        this.props.delete(id);
+      }
+    }
+  }
+
+  flashEnemy(enemyId: string, crit = false): void {
+    const view = this.enemies.get(enemyId);
+    if (!view) return;
+    view.flash = 1;
+    if (crit) {
+      this.shake(0.18);
+      this.hitstop(0.035);
+    }
+    if (this.fx) {
+      const comboBonus = this.lastCombo >= 10 ? 4 : this.lastCombo >= 5 ? 2 : 0;
+      const count = (crit ? 20 : 11) + comboBonus;
+      const speed = (crit ? 4.4 : 2.8) + Math.min(1.2, this.lastCombo / 25);
+      this.fx.burst(view.x, 1.15, view.z, crit ? 0xffd166 : 0xff5566, count, speed);
+      if (!crit && this.lastCombo >= 10) {
+        this.fx.burst(view.x, 1.15, view.z, 0x9be8ff, Math.ceil(count / 2), speed * 0.85);
+      }
+    }
+  }
+
   syncClones(clones: CloneState[]): void {
     const seen = new Set<string>();
     for (const c of clones) {
       seen.add(c.id);
       let view = this.clones.get(c.id);
       if (!view) {
-        const mat = matPBR({color: 0x2fd6c4, roughness: 0.5, metalness: 0.1, transparent: true, opacity: 0.55});
-        const group = new THREE.Group();
-        const body = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.7, 0.26), mat);
-        body.position.y = 1.0;
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), mat);
-        head.position.y = 1.55;
-        group.add(body, head);
-        group.position.set(c.x, 0, c.z);
-        this.scene.add(group);
-        view = {id: c.id, group, mat, x: c.x, z: c.z, phase: Math.random() * Math.PI * 2};
+        const built = buildCloneActor();
+        built.group.position.set(c.x, 0, c.z);
+        this.scene.add(built.group);
+        view = {id: c.id, group: built.group, mat: built.mat, update: built.update, x: c.x, z: c.z, facing: c.facing, phase: Math.random() * Math.PI * 2};
         this.clones.set(c.id, view);
       }
       view.x = c.x;
       view.z = c.z;
+      view.facing = c.facing;
     }
     for (const [id, view] of this.clones) {
       if (!seen.has(id)) {
+        this.fx?.burst(view.x, 1.0, view.z, 0x2dd4bf, 12, 2.5);
         disposeSceneRoot(view.group, this.scene);
         this.clones.delete(id);
       }
     }
   }
 
-  /** 同步畫中畫素材物件（巴士／摺凳／氣罐占位）。 */
   syncPips(pips: PipSlot[]): void {
     const seen = new Set<string>();
     for (const p of pips) {
       seen.add(p.id);
       let view = this.pips.get(p.id);
       if (!view) {
-        const mat = matPBR({color: 0xd9a520, roughness: 0.5, metalness: 0.2, emissive: 0xd9a520, emissiveIntensity: 0.3});
-        const geo = p.prefabId === 'bus'
-          ? new THREE.BoxGeometry(2.6, 1.2, 1.1)
-          : p.prefabId === 'barrel'
-            ? new THREE.CylinderGeometry(0.3, 0.3, 0.9, 14)
-            : new THREE.BoxGeometry(0.42, 0.1, 0.42);
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set(p.x, 0.6, p.z);
-        this.scene.add(mesh);
-        view = {id: p.id, mesh, mat, x: p.x, z: p.z, phase: Math.random() * Math.PI * 2, prefabId: p.prefabId};
+        const group = buildPipModel(p.prefabId);
+        group.position.set(p.x, 0.25, p.z);
+        this.scene.add(group);
+        view = {id: p.id, group, x: p.x, z: p.z, phase: Math.random() * Math.PI * 2, prefabId: p.prefabId};
         this.pips.set(p.id, view);
       }
       view.x = p.x;
@@ -359,84 +526,87 @@ export class Stage {
     }
     for (const [id, view] of this.pips) {
       if (!seen.has(id)) {
-        disposeSceneRoot(view.mesh, this.scene);
+        this.fx?.burst(view.x, 0.8, view.z, 0xf97316, 22, 4.5);
+        this.fx?.burstRing(view.x, 0.25, view.z, 0xfbbf24, 2.6);
+        this.shake(0.28);
+        audio.explosion();
+        disposeSceneRoot(view.group, this.scene);
         this.pips.delete(id);
       }
     }
   }
 
-  /** 由 game 層狀態一次同步全部占位與場景點綴。 */
+  syncLunchboxes(boxes: LunchboxDrop[]): void {
+    const seen = new Set<string>();
+    for (const b of boxes) {
+      seen.add(b.id);
+      let view = this.lunchboxes.get(b.id);
+      if (!view) {
+        const group = buildLunchboxModel();
+        group.position.set(b.x, 0.35, b.z);
+        this.scene.add(group);
+        view = {group, x: b.x, z: b.z, phase: Math.random() * Math.PI * 2};
+        this.lunchboxes.set(b.id, view);
+      }
+      view.x = b.x;
+      view.z = b.z;
+    }
+    for (const [id, view] of this.lunchboxes) {
+      if (!seen.has(id)) {
+        this.fx?.burst(view.x, 0.6, view.z, 0x34d399, 14, 3.0);
+        this.fx?.burstRing(view.x, 0.15, view.z, 0x34d399, 1.3);
+        disposeSceneRoot(view.group, this.scene);
+        this.lunchboxes.delete(id);
+      }
+    }
+  }
+
   syncFromState(state: GameState): void {
     this.lastCombo = state.player.combo;
     this.bossPhase = state.bossPhase;
     this.slowmoOn = state.player.slowmo > 0;
+    const maxR = state.relics?.includes('silver_reel') ? 150 : PLAYER.MAX_REEL;
+    this.player?.setReelRatio?.(state.player.reel / maxR);
+    this.player?.setUltReady?.((state.player.ultimateGauge ?? 0) >= 100);
+    this.player?.setShieldActive?.((state.player.shield ?? 0) > 0);
+    const c = state.player.combo;
+    const comboHex = c >= 30 ? 0xf43f5e : c >= 20 ? 0xfbbf24 : c >= 12 ? 0xc084fc : c >= 6 ? 0x38bdf8 : 0x34d399;
+    this.player?.setComboRingColor?.(comboHex);
     this.syncEnemies(state.enemies);
+    this.syncProjectiles(state.projectiles);
+    this.syncProps(state.stageProps);
     this.syncOrbs(state.orbs);
+    this.syncLunchboxes(state.lunchboxes ?? []);
+    const stanceDef = STANCE_DEFS[state.stance];
+    if (stanceDef) this.player?.setBladeColor?.(stanceDef.bladeHex);
     this.syncClones(state.clones);
     this.syncPips(state.pips);
     this.syncDecor(state.stageId);
   }
 
-  /** 依節點切換場景點綴（霓虹字牌、燈色、道具）。 */
   syncDecor(stageId: string): void {
     if (this.decor && this.decor.name === `decor-${stageId}`) return;
     if (this.decor) {
       disposeSceneRoot(this.decor, this.scene);
       this.decor = null;
     }
-    const decor = new THREE.Group();
-    decor.name = `decor-${stageId}`;
-
-    const theme: Record<string, {label: string; neon: string; light: number}> = {
-      'act1-1': {label: '後巷', neon: '#ff2d95', light: 0xff2d95},
-      'act1-2': {label: '大排檔', neon: '#2de08a', light: 0x2de08a},
-      'act1-3': {label: '鷹架', neon: '#7dd3fc', light: 0x6ec6ff},
-      'act1-6': {label: '攝影棚', neon: '#f5d0fe', light: 0xff5566},
-    };
-    const t = theme[stageId] ?? theme['act1-1'];
-    const tex = neonSignTex(t.label, t.neon);
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.8, 1.8),
-      new THREE.MeshStandardMaterial({map: tex, emissive: new THREE.Color(t.neon), emissiveIntensity: 0.5, roughness: 0.5}),
-    );
-    sign.position.set(0, 2.4, -8.6);
-    decor.add(sign);
-
-    const light = new THREE.PointLight(t.light, 0.8, 10, 1.5);
-    light.position.set(0, 2.6, -6);
-    decor.add(light);
-
-    // 節點專屬道具占位
-    if (stageId === 'act1-2') {
-      for (let i = -1; i <= 1; i++) {
-        const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), matPBR({color: 0xc23b2e, emissive: 0xc23b2e, emissiveIntensity: 0.5}));
-        lantern.position.set(i * 2.2, 2.2, -5);
-        decor.add(lantern);
-      }
-    } else if (stageId === 'act1-3') {
-      for (let i = -1; i <= 1; i++) {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.4, 8), matPBR({color: 0x6b5a3a, roughness: 0.9}));
-        pole.position.set(i * 2.4, 1.7, -5);
-        decor.add(pole);
-      }
-    }
-
-    this.scene.add(decor);
-    this.decor = decor;
+    this.decor = buildStageDecor(stageId);
+    this.scene.add(this.decor);
   }
 
   private bindPointer(): void {
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.onPointerDown);
     el.addEventListener('pointermove', this.onPointerMove);
-    el.addEventListener('pointerup', this.onPointerUp);
-    el.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
     el.addEventListener('wheel', this.onWheel, {passive: false});
     el.addEventListener('touchstart', this.onTouchStart, {passive: false});
     el.addEventListener('touchmove', this.onTouchMove, {passive: false});
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    if (e.target !== this.renderer.domElement) return;
     this.dragging = true;
     this.lastPointer = {x: e.clientX, y: e.clientY};
   };
@@ -446,8 +616,7 @@ export class Stage {
     const dx = e.clientX - this.lastPointer.x;
     const dy = e.clientY - this.lastPointer.y;
     this.lastPointer = {x: e.clientX, y: e.clientY};
-    // 拖曳直觀：手指往右帶，視野跟著往右（方位角取反）
-    this.input.rotateCamera(-dx * 0.008, dy * 0.005);
+    this.input.rotateCamera(-dx * 0.008 * this.cameraSensitivity, dy * 0.005 * this.cameraSensitivity);
   };
 
   private onPointerUp = (): void => {
@@ -484,24 +653,58 @@ export class Stage {
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    const delta = Math.min(this.timer.getDelta(), 0.05); // 避免切換分頁後大 delta 穿透
+    const rawDelta = Math.min(this.timer.getDelta(), 0.05);
     const elapsed = this.timer.getElapsed();
 
-    // 玩家操作 → 邏輯狀態
-    const {attacked, dashed} = stepPlayerMove(this.move, this.input, delta, this.speedScale);
-    if (attacked) {
-      this.lastAttackAt = elapsed;
-      this.player?.swing?.();
-      audio.swingStage(this.move.attackStage);
-      this.fx?.spawnSlash(this.move.x, 1.2, this.move.z, this.move.facing, false, this.move.attackStage, this.lastCombo);
-      this.onAttack?.(this.move.attackStage);
-    }
-    if (dashed) {
-      audio.dash();
-      this.onDash?.();
+    // 打擊頓幀
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDelta);
+      this.updateCamera(rawDelta, elapsed);
+      this.renderer.render(this.scene, this.camera);
+      return;
     }
 
-    // 同步到場景角色
+    const delta = this.paused ? 0 : rawDelta;
+    let moveSpeed = 0;
+
+    if (!this.paused && !this.demoOrbit) {
+      const {attacked, dashed} = stepPlayerMove(this.move, this.input, delta, this.speedScale);
+      const dx = this.move.x - this.prevPlayerPos.x;
+      const dz = this.move.z - this.prevPlayerPos.z;
+      moveSpeed = delta > 0 ? Math.hypot(dx, dz) / delta : 0;
+      this.prevPlayerPos.x = this.move.x;
+      this.prevPlayerPos.z = this.move.z;
+
+      if (attacked) {
+        // 選用輔助鎖敵：朝向射程內最近活敵人微調，提升動作流暢度
+        if (this.autoAim) {
+          let bestDist = 3.2;
+          let bestAngle: number | null = null;
+          for (const view of this.enemies.values()) {
+            if (!view.targetAlive) continue;
+            const d = Math.hypot(view.x - this.move.x, view.z - this.move.z);
+            if (d < bestDist) {
+              bestDist = d;
+              bestAngle = Math.atan2(view.x - this.move.x, view.z - this.move.z);
+            }
+          }
+          if (bestAngle !== null) this.move.facing = bestAngle;
+        }
+        this.lastAttackAt = elapsed;
+        this.player?.swing?.(this.move.attackStage);
+        audio.swingStage(this.move.attackStage);
+        this.fx?.spawnSlash(this.move.x, 1.15, this.move.z, this.move.facing, false, this.move.attackStage, this.lastCombo);
+        this.onAttack?.(this.move.attackStage);
+      }
+      if (dashed) {
+        audio.dash();
+        this.player?.triggerDash?.();
+        this.fx?.burst(this.move.x, 0.9, this.move.z, 0x34d399, 10, 2.2);
+        this.fx?.burstRing(this.move.x, 0.12, this.move.z, 0x34d399, 1.1);
+        this.onDash?.();
+      }
+    }
+
     if (this.player) {
       const g = this.player.group;
       g.position.x = this.move.x;
@@ -509,199 +712,413 @@ export class Stage {
       g.rotation.y = this.move.facing;
     }
 
-    this.alley?.update(elapsed, delta);
-    this.player?.update(elapsed, delta);
+    // 場景雨絲／薄霧／主選單背景維持活潑流動
+    this.alley?.update(elapsed, this.demoOrbit ? rawDelta : delta);
+    this.player?.update(elapsed, this.demoOrbit ? rawDelta : delta, moveSpeed);
     this.updateEnemies(elapsed, delta);
+    this.updateProjectiles(elapsed, delta);
+    this.updateProps(elapsed, delta);
     this.updateOrbs(elapsed, delta);
     this.updateClones(elapsed, delta);
     this.updatePips(elapsed, delta);
+    for (const box of this.lunchboxes.values()) {
+      box.group.position.set(box.x, 0.35 + Math.sin(elapsed * 3.5 + box.phase) * 0.08, box.z);
+      box.group.rotation.y += delta * 1.6;
+    }
     this.fx?.update(delta);
-    this.updateAtmosphere(delta);
+    this.updateAtmosphere(rawDelta);
 
-    this.updateCamera();
+    this.updateCamera(rawDelta, elapsed);
     this.renderer.render(this.scene, this.camera);
   };
 
-  /** 敵人占位：貼合站位、面向玩家、命中閃光衰減、狀態染色、倒地動畫。 */
   private updateEnemies(elapsed: number, delta: number): void {
     for (const view of this.enemies.values()) {
       const g = view.handle.group;
       const targetDeath = view.targetAlive ? 0 : 1;
-      view.death += (targetDeath - view.death) * Math.min(1, delta * 2.4);
+      view.death += (targetDeath - view.death) * Math.min(1, delta * 2.8);
 
-      g.position.x = damp(g.position.x, view.x, 10, delta);
-      g.position.z = damp(g.position.z, view.z, 10, delta);
-      g.position.y = -view.death * 0.35;
-      g.rotation.x = -view.death * 1.25;
+      const nx = damp(g.position.x, view.x, 10, delta);
+      const nz = damp(g.position.z, view.z, 10, delta);
+      const moveSpd = delta > 0 ? Math.hypot(nx - g.position.x, nz - g.position.z) / delta : 0;
+      g.position.x = nx;
+      g.position.z = nz;
+      g.position.y = -view.death * 0.38;
+      g.rotation.x = -view.death * 1.3;
 
       if (view.targetAlive) {
         const ang = Math.atan2(this.move.x - view.x, this.move.z - view.z);
         g.rotation.y = dampAngle(g.rotation.y, ang, 10, delta);
       }
 
+      // 更新 3D 頭頂精簡血條
+      view.handle.setHpBar?.(
+        view.targetAlive ? view.hp / Math.max(1, view.maxHp) : 0,
+        view.stagger / 100,
+        view.staggered > 0,
+        this.camera.quaternion,
+      );
+
       if (view.flash > 0) {
-        view.flash = Math.max(0, view.flash - delta * 3.5);
+        view.flash = Math.max(0, view.flash - delta * 3.8);
         const k = view.flash;
         view.mats.forEach((m, i) => {
           if (k > 0) {
             m.emissive.setHex(0xff3344);
-            m.emissiveIntensity = k * 0.9;
+            m.emissiveIntensity = k * 0.95;
           } else {
             m.emissive.setHex(view.baseEmissive[i]);
-            m.emissiveIntensity = 0;
+            m.emissiveIntensity = view.baseEmissiveIntensity[i];
           }
         });
       } else {
         this.applyEnemyStatus(view, elapsed);
       }
 
-      view.handle.update(elapsed, delta);
+      view.handle.update(elapsed, delta, moveSpd);
     }
   }
 
-  /** 敵人狀態染色：定身藍／易碎青脈動／靜音灰／前搖紅提示；Boss 氣場依階段切換。 */
   private applyEnemyStatus(view: EnemyView, elapsed: number): void {
     const alive = view.targetAlive;
-
     const telegraph = view.handle.telegraph;
     if (telegraph) telegraph.visible = alive && view.windup > 0;
 
     const aura = view.handle.aura;
     if (aura) {
-      const show = view.kind === 'boss' && this.bossPhase > 0;
+      const show = view.kind === 'boss' && alive && this.bossPhase > 0;
       aura.visible = show;
       if (show) {
         const phase = this.bossPhase;
-        const auraMat = aura.material as THREE.MeshStandardMaterial;
-        auraMat.opacity = phase === 3 ? 0.8 : phase === 2 ? 0.65 : 0.45;
-        auraMat.emissive.setHex(phase === 3 ? 0xff6a3a : 0xff3344);
-        aura.scale.setScalar(phase === 3 ? 1.2 : phase === 2 ? 1.1 : 1);
+        const outer = aura.children[0] as THREE.Mesh;
+        const outerMat = outer.material as THREE.MeshBasicMaterial;
+        outerMat.opacity = phase === 3 ? 0.85 : phase === 2 ? 0.7 : 0.5;
+        outerMat.color.setHex(view.staggered > 0 ? 0x38bdf8 : phase === 3 ? 0xff6a3a : 0xff3344);
+        aura.scale.setScalar(phase === 3 ? 1.25 : phase === 2 ? 1.12 : 1);
       }
     }
 
+    const statusRing = view.handle.statusRing;
     let tint: number | null = null;
     let intensity = 0;
-    if (view.frozen > 0) {
+    if (view.staggered > 0) {
+      tint = 0x38bdf8;
+      intensity = 0.65 + Math.sin(elapsed * 12) * 0.2;
+    } else if (view.frozen > 0) {
       tint = 0x3aa0ff;
-      intensity = 0.55;
+      intensity = 0.6;
     } else if (view.fragile > 0) {
       tint = 0xbfefff;
-      intensity = 0.35 + Math.sin(elapsed * 6) * 0.15;
+      intensity = 0.4 + Math.sin(elapsed * 6) * 0.15;
     } else if (view.silenced > 0) {
-      tint = 0x555a60;
-      intensity = 0.15;
+      tint = 0x64748b;
+      intensity = 0.25;
     } else if (view.windup > 0) {
       tint = 0xff3344;
       intensity = 0.5 + Math.sin(elapsed * 10) * 0.2;
     }
 
+    if (statusRing) {
+      const showRing = alive && (view.frozen > 0 || view.fragile > 0 || view.silenced > 0 || view.staggered > 0);
+      statusRing.visible = showRing;
+      if (showRing && tint !== null) {
+        (statusRing.material as THREE.MeshBasicMaterial).color.setHex(tint);
+      }
+    }
+
     view.mats.forEach((m, i) => {
-      if (tint !== null) {
+      if (tint !== null && alive) {
         m.emissive.setHex(tint);
         m.emissiveIntensity = Math.max(0, intensity);
       } else {
         m.emissive.setHex(view.baseEmissive[i]);
-        m.emissiveIntensity = 0;
+        m.emissiveIntensity = view.baseEmissiveIntensity[i];
       }
     });
   }
 
-  /** 音效球：出生彈跳、漂浮旋轉、近距脈衝加亮，過期淡出。 */
-  private updateOrbs(elapsed: number, delta: number): void {
-    for (const view of this.orbs.values()) {
-      view.birth = Math.min(1, view.birth + delta * 4);
-      view.mesh.rotation.y += delta * 2.2;
-      view.mesh.position.x = damp(view.mesh.position.x, view.x, 10, delta);
-      view.mesh.position.z = damp(view.mesh.position.z, view.z, 10, delta);
-      view.mesh.position.y = 0.6 + Math.sin(elapsed * 2 + view.phase) * 0.1;
-      const fade = view.ttl < 2 ? Math.max(0, view.ttl / 2) : 1;
-      view.mat.opacity = fade;
-
-      // 進入可拾取範圍：脈衝加亮（僅視覺，吸附規則在 game 層）
-      const dist = Math.hypot(view.x - this.move.x, view.z - this.move.z);
-      const near = dist < MELEE.PICKUP_RADIUS;
-      const pop = easeOutBack(view.birth);
-      const pulse = near ? 1 + Math.sin(elapsed * 8 + view.phase) * 0.12 : 1;
-      view.mesh.scale.setScalar(pop * pulse);
-      view.mat.emissiveIntensity = near ? 1.1 : 0.7;
+  private updateProjectiles(elapsed: number, delta: number): void {
+    for (const view of this.projectiles.values()) {
+      view.mesh.position.x = damp(view.mesh.position.x, view.x, 22, delta);
+      view.mesh.position.z = damp(view.mesh.position.z, view.z, 22, delta);
+      if (view.kind === 'bossBlade') {
+        view.mesh.rotation.z = elapsed * 14;
+      } else if (view.kind === 'sonicWave') {
+        view.mesh.rotation.z = elapsed * 8;
+        const pulse = 1 + Math.sin(elapsed * 14) * 0.22;
+        view.mesh.scale.setScalar(pulse);
+      } else if (view.kind === 'sniper' || view.kind === 'dronePulse') {
+        view.mesh.rotation.y = Math.atan2(view.vx, view.vz);
+      }
     }
   }
 
-  /** 影分身：貼合站位、半透明呼吸浮動。 */
+  private updateProps(elapsed: number, delta: number): void {
+    for (const view of this.props.values()) {
+      const dist = Math.hypot(view.x - this.move.x, view.z - this.move.z);
+      const near = dist <= MELEE.PROP_RADIUS;
+      view.ring.rotation.z = elapsed * (near ? 3.2 : 1.0);
+      const scale = near ? 1.12 + Math.sin(elapsed * 8) * 0.1 : 0.92;
+      view.ring.scale.setScalar(scale);
+      (view.ring.material as THREE.MeshBasicMaterial).opacity = near ? 0.9 : 0.35;
+      view.update?.(elapsed, delta);
+    }
+  }
+
+  private updateOrbs(elapsed: number, delta: number): void {
+    for (const view of this.orbs.values()) {
+      view.birth = Math.min(1, view.birth + delta * 4);
+      view.core.rotation.y += delta * 2.5;
+      view.ringA.rotation.x += delta * 3.0;
+      view.ringB.rotation.y += delta * 3.4;
+      view.group.position.x = damp(view.group.position.x, view.x, 10, delta);
+      view.group.position.z = damp(view.group.position.z, view.z, 10, delta);
+      view.group.position.y = 0.65 + Math.sin(elapsed * 2.4 + view.phase) * 0.1;
+      const fade = view.ttl < 2 ? Math.max(0, view.ttl / 2) : 1;
+      view.mat.opacity = fade;
+
+      const dist = Math.hypot(view.x - this.move.x, view.z - this.move.z);
+      const near = dist < MELEE.PICKUP_RADIUS;
+      const pop = easeOutBack(view.birth);
+      const pulse = near ? 1 + Math.sin(elapsed * 8 + view.phase) * 0.14 : 1;
+      view.group.scale.setScalar(pop * pulse);
+      view.mat.emissiveIntensity = near ? 1.25 : 0.8;
+    }
+  }
+
   private updateClones(elapsed: number, delta: number): void {
     for (const view of this.clones.values()) {
       const g = view.group;
       g.position.x = damp(g.position.x, view.x, 10, delta);
       g.position.z = damp(g.position.z, view.z, 10, delta);
-      g.position.y = Math.sin(elapsed * 2 + view.phase) * 0.05;
-      view.mat.opacity = 0.45 + Math.sin(elapsed * 3 + view.phase) * 0.1;
+      g.position.y = Math.sin(elapsed * 2.4 + view.phase) * 0.04;
+      g.rotation.y = dampAngle(g.rotation.y, view.facing, 12, delta);
+      view.mat.opacity = 0.48 + Math.sin(elapsed * 3.5 + view.phase) * 0.1;
+      view.update(elapsed, delta);
     }
   }
 
-  /** 畫中畫物件：漂浮旋轉，臨近引爆前加重閃光。 */
   private updatePips(elapsed: number, delta: number): void {
     for (const view of this.pips.values()) {
-      view.mesh.position.x = damp(view.mesh.position.x, view.x, 10, delta);
-      view.mesh.position.z = damp(view.mesh.position.z, view.z, 10, delta);
-      view.mesh.rotation.y += delta * 1.5;
-      view.mesh.position.y = 0.7 + Math.sin(elapsed * 2 + view.phase) * 0.12;
+      view.group.position.x = damp(view.group.position.x, view.x, 10, delta);
+      view.group.position.z = damp(view.group.position.z, view.z, 10, delta);
+      if (view.prefabId === 'stool') {
+        view.group.rotation.x += delta * 4.5;
+        view.group.rotation.y += delta * 3.5;
+        view.group.position.y = 0.65 + Math.sin(elapsed * 5 + view.phase) * 0.16;
+      } else if (view.prefabId === 'bus') {
+        view.group.rotation.y += delta * 0.8;
+        view.group.position.y = 0.1 + Math.abs(Math.sin(elapsed * 6)) * 0.08;
+      } else {
+        view.group.rotation.y += delta * 2.0;
+        view.group.position.y = 0.15 + Math.sin(elapsed * 3 + view.phase) * 0.08;
+      }
     }
   }
 
-  /** 慢動作氛圍：背景／霧色偏冷藍、曝光略降，平緩過渡（僅 three 層可做到的氛圍）。 */
   private updateAtmosphere(delta: number): void {
-    const bgTarget = new THREE.Color(this.slowmoOn ? 0x080d16 : 0x07090f);
-    const fogTarget = new THREE.Color(this.slowmoOn ? 0x0b1424 : 0x0a0e18);
+    const bgTarget = new THREE.Color(this.slowmoOn ? 0x080f1c : 0x07090f);
+    const fogTarget = new THREE.Color(this.slowmoOn ? 0x0c192d : 0x0a0e18);
     const bg = this.scene.background as THREE.Color;
     bg.lerp(bgTarget, Math.min(1, delta * 3));
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.lerp(fogTarget, Math.min(1, delta * 3));
     }
-    const expTarget = this.slowmoOn ? 0.95 : 1.05;
+    const expTarget = this.slowmoOn ? 0.94 : 1.08;
     this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, expTarget, 3, delta);
   }
 
-  /** 脫拍出手視覺提示：青色粒子 + 光環（由 App／能力觸發時呼叫）。 */
   cueDesync(): void {
-    this.fx?.burst(this.move.x, 1.2, this.move.z, 0x7dd3fc, 14, 3.2);
-    this.fx?.burstRing(this.move.x, 0.5, this.move.z, 0x7dd3fc, 1.2);
+    this.fx?.burst(this.move.x, 1.2, this.move.z, 0x7dd3fc, 16, 3.4);
+    this.fx?.burstRing(this.move.x, 0.4, this.move.z, 0x7dd3fc, 1.4);
     audio.desync();
   }
 
-  /** 第三人稱環繞跟隨：依方位角/俯角/視距定位，平滑貼著玩家。 */
-  private updateCamera(): void {
-    const {azimuth, polar, distance} = this.input.camera;
-    const target = new THREE.Vector3(this.move.x, 1.2, this.move.z);
+  cueJumpCut(cutPositions: Array<{x: number; z: number}>): void {
+    this.fx?.burst(this.move.x, 1.1, this.move.z, 0xeef5f2, 14, 3.6);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0x34d399, 1.8);
+    for (const pos of cutPositions) {
+      this.fx?.burst(pos.x, 1.05, pos.z, 0xfef08a, 14, 3.8);
+      this.fx?.burstRing(pos.x, 0.9, pos.z, 0x38bdf8, 1.1);
+    }
+    if (cutPositions.length > 0) {
+      this.shake(0.22);
+      this.hitstop(0.045);
+    }
+  }
 
-    // 球座標 → 相機位置（azimuth=0 在玩家正後方 +Z）
+  cueHurt(): void {
+    this.player?.triggerHurt?.();
+    this.shake(0.32);
+    this.fx?.burst(this.move.x, 1.1, this.move.z, 0xf87171, 14, 3.2);
+  }
+
+  cueBossBreak(): void {
+    for (const view of this.enemies.values()) {
+      if (view.kind === 'boss' && view.targetAlive) {
+        this.fx?.burst(view.x, 1.4, view.z, 0x38bdf8, 28, 4.8);
+        this.fx?.burstRing(view.x, 0.3, view.z, 0xfbbf24, 3.0);
+      }
+    }
+    this.shake(0.4);
+    this.hitstop(0.06);
+  }
+
+  cueProp(kind: StagePropKind, x: number, z: number): void {
+    const color =
+      kind === 'barrel'
+        ? 0xf97316
+        : kind === 'spotlight'
+          ? 0xfef08a
+          : kind === 'boom_mic'
+            ? 0x38bdf8
+            : kind === 'film_crane'
+              ? 0xfbbf24
+              : 0xe6d4b0;
+    this.fx?.burst(x, 0.9, z, color, kind === 'film_crane' ? 30 : 24, kind === 'film_crane' ? 5.4 : 4.5);
+    this.fx?.burstRing(x, 0.25, z, color, kind === 'film_crane' ? 3.8 : kind === 'barrel' ? 2.8 : 2.2);
+    this.shake(kind === 'film_crane' ? 0.4 : kind === 'barrel' ? 0.35 : 0.16);
+  }
+
+  cueUltimate(): void {
+    this.fx?.burst(this.move.x, 1.3, this.move.z, 0xfbbf24, 42, 6.4);
+    this.fx?.burst(this.move.x, 1.1, this.move.z, 0x34d399, 24, 4.8);
+    this.fx?.burstRing(this.move.x, 0.3, this.move.z, 0xfbbf24, 5.2);
+    this.shake(0.55);
+    this.hitstop(0.08);
+  }
+
+  cueLaser(): void {
+    this.fx?.burst(this.move.x, 1.15, this.move.z, 0xfef08a, 24, 5.8);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0xfde047, 2.6);
+    this.shake(0.22);
+  }
+
+  cueVinylScratch(): void {
+    this.fx?.burst(this.move.x, 1.0, this.move.z, 0xf472b6, 26, 4.6);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0xf472b6, 3.4);
+    this.shake(0.2);
+  }
+
+  cueShieldBlock(): void {
+    this.fx?.burst(this.move.x, 1.15, this.move.z, 0x38bdf8, 16, 3.4);
+    this.fx?.burstRing(this.move.x, 0.3, this.move.z, 0x7dd3fc, 1.6);
+  }
+
+  cueRelic(): void {
+    this.fx?.burst(this.move.x, 1.35, this.move.z, 0xfbbf24, 24, 3.8);
+    this.fx?.burstRing(this.move.x, 0.2, this.move.z, 0xfbbf24, 2.2);
+  }
+
+  cueImaxFlare(): void {
+    this.fx?.burst(this.move.x, 1.25, this.move.z, 0x22d3ee, 30, 6.2);
+    this.fx?.burstRing(this.move.x, 0.35, this.move.z, 0x22d3ee, 4.4);
+    this.shake(0.28);
+  }
+
+  cueCutReel(): void {
+    this.fx?.burst(this.move.x, 1.15, this.move.z, 0xfb7185, 24, 4.6);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0x38bdf8, 3.2);
+    this.shake(0.18);
+  }
+
+  cueProjector(x: number, z: number): void {
+    this.fx?.burst(x, 1.25, z, 0x22d3ee, 34, 6.4);
+    this.fx?.burstRing(x, 0.25, z, 0xfbbf24, 5.0);
+    this.shake(0.32);
+  }
+
+  cueOrderComplete(): void {
+    this.fx?.burst(this.move.x, 1.5, this.move.z, 0xfbbf24, 22, 3.6);
+    this.fx?.burstRing(this.move.x, 0.2, this.move.z, 0x22d3ee, 2.6);
+  }
+
+  cueAtmosBass(): void {
+    this.fx?.burst(this.move.x, 1.15, this.move.z, 0xa855f7, 34, 6.4);
+    this.fx?.burstRing(this.move.x, 0.3, this.move.z, 0xa855f7, 4.8);
+    this.shake(0.32);
+  }
+
+  cueColorGrade(): void {
+    this.fx?.burst(this.move.x, 1.35, this.move.z, 0x67e8f9, 28, 5.4);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0xfde047, 4.0);
+    this.shake(0.2);
+  }
+
+  cueConsole(x: number, z: number): void {
+    this.fx?.burst(x, 1.25, z, 0xa855f7, 36, 6.6);
+    this.fx?.burstRing(x, 0.25, z, 0x22d3ee, 5.2);
+    this.shake(0.34);
+  }
+
+
+  cueThunder(): void {
+    this.fx?.burst(this.move.x, 1.2, this.move.z, 0x38bdf8, 24, 5.2);
+    this.fx?.burstRing(this.move.x, 0.3, this.move.z, 0x7dd3fc, 3.2);
+    this.shake(0.24);
+  }
+
+  cueRewind(): void {
+    this.fx?.burst(this.move.x, 1.0, this.move.z, 0xc084fc, 22, 3.6);
+    this.fx?.burstRing(this.move.x, 0.25, this.move.z, 0xc084fc, 2.8);
+  }
+
+  cueHeal(): void {
+    this.fx?.burst(this.move.x, 1.1, this.move.z, 0x34d399, 16, 2.8);
+    this.fx?.burstRing(this.move.x, 0.2, this.move.z, 0x34d399, 1.5);
+  }
+
+  cuePerfectDodge(): void {
+    this.fx?.burst(this.move.x, 1.0, this.move.z, 0x7dd3fc, 16, 3.8);
+    this.fx?.burstRing(this.move.x, 0.2, this.move.z, 0x38bdf8, 1.8);
+    this.hitstop(0.05);
+  }
+
+  private updateCamera(delta: number, elapsed: number): void {
+    if (this.demoOrbit) {
+      const a = elapsed * 0.22;
+      this.camera.position.set(Math.sin(a) * 8.5, 4.0 + Math.sin(elapsed * 0.4) * 0.4, Math.cos(a) * 8.5);
+      this.camera.lookAt(0, 1.4, -1.5);
+      return;
+    }
+
+    const {azimuth, polar, distance} = this.input.camera;
+    const target = new THREE.Vector3(this.move.x, 1.25, this.move.z);
+
     const x = target.x + distance * Math.sin(polar) * Math.sin(azimuth);
     const y = target.y + distance * Math.cos(polar);
     const z = target.z + distance * Math.sin(polar) * Math.cos(azimuth);
     const desired = new THREE.Vector3(x, y, z);
 
     this.camera.position.lerp(desired, 1 - Math.pow(0.002, 1 / 60));
+
+    // 鏡頭震動衰減
+    if (this.shakeIntensity > 0.001) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.7;
+      this.shakeIntensity = Math.max(0, this.shakeIntensity - delta * 1.8);
+    }
+
     this.camera.lookAt(target);
   }
 
   private onResize = (): void => {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
   };
 
-  /** 暴露給 React 觸控 UI：寫入搖桿向量。 */
   setTouchMove(x: number, z: number): void {
     this.input.setTouchMove(x, z);
   }
 
-  /** 由 game 層插件修正值寫入玩家移速倍率（≥0.5）。 */
   setSpeedScale(scale: number): void {
     this.speedScale = Number.isFinite(scale) ? Math.max(0.5, scale) : 1;
   }
 
-  /** 暴露給 React 觸控 UI：衝刺／普攻。 */
   queueDash(): void {
     this.input.queueDash();
   }
@@ -710,13 +1127,13 @@ export class Stage {
     this.input.queueAttack();
   }
 
-  /** 玩家站位（後續接 game 層狀態同步時更新）。 */
   setPlayerPosition(x: number, z: number): void {
     this.move.x = x;
     this.move.z = z;
+    this.prevPlayerPos.x = x;
+    this.prevPlayerPos.z = z;
   }
 
-  /** 目前玩家站位與朝向（game 層回寫用）。 */
   readPlayer(): {x: number; z: number; facing: number} {
     return {x: this.move.x, z: this.move.z, facing: this.move.facing};
   }
@@ -728,8 +1145,8 @@ export class Stage {
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.onPointerDown);
     el.removeEventListener('pointermove', this.onPointerMove);
-    el.removeEventListener('pointerup', this.onPointerUp);
-    el.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     el.removeEventListener('wheel', this.onWheel);
     el.removeEventListener('touchstart', this.onTouchStart);
     el.removeEventListener('touchmove', this.onTouchMove);
@@ -737,11 +1154,17 @@ export class Stage {
 
     for (const view of this.enemies.values()) disposeSceneRoot(view.handle.group, this.scene);
     this.enemies.clear();
-    for (const view of this.orbs.values()) disposeSceneRoot(view.mesh, this.scene);
+    for (const view of this.orbs.values()) disposeSceneRoot(view.group, this.scene);
     this.orbs.clear();
+    for (const view of this.projectiles.values()) disposeSceneRoot(view.mesh, this.scene);
+    this.projectiles.clear();
+    for (const view of this.props.values()) disposeSceneRoot(view.group, this.scene);
+    this.props.clear();
+    for (const view of this.lunchboxes.values()) disposeSceneRoot(view.group, this.scene);
+    this.lunchboxes.clear();
     for (const view of this.clones.values()) disposeSceneRoot(view.group, this.scene);
     this.clones.clear();
-    for (const view of this.pips.values()) disposeSceneRoot(view.mesh, this.scene);
+    for (const view of this.pips.values()) disposeSceneRoot(view.group, this.scene);
     this.pips.clear();
     this.fx?.dispose();
     this.fx = null;
@@ -749,14 +1172,12 @@ export class Stage {
       disposeSceneRoot(this.decor, this.scene);
       this.decor = null;
     }
-
     if (this.alley) {
       disposeSceneRoot(this.alley.root, this.scene);
       this.alley = null;
     }
     if (this.player) disposeSceneRoot(this.player.group, this.scene);
     this.player = null;
-
     this.envTexture?.dispose();
     this.envTexture = null;
     this.renderer.dispose();

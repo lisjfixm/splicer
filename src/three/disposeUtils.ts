@@ -48,7 +48,7 @@ export function disposeObjectTree(root: THREE.Object3D): void {
     const node = obj as unknown as Traversable;
     if (obj instanceof THREE.InstancedMesh) disposeInstancedAttributes(obj);
 
-    if (!(obj instanceof THREE.Sprite) && node.geometry && !disposedGeo.has(node.geometry)) {
+    if (!(obj instanceof THREE.Sprite) && node.geometry && !node.geometry.userData?.sharedCached && !disposedGeo.has(node.geometry)) {
       disposedGeo.add(node.geometry);
       node.geometry.dispose();
     }

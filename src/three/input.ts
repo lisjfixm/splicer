@@ -16,11 +16,13 @@ export function clampDistance(distance: number): number {
 }
 
 /**
- * 輸入控制器：鍵盤 + 行動端觸控搖桿 + 鏡頭環視狀態。
+ * 輸入控制器（v0.3.0 修復暫停預存按鍵、視窗失焦卡鍵與原地衝刺手感）：
+ * 鍵盤 + 行動端觸控搖桿 + 鏡頭環視狀態。
  * 座標約定：世界向前 = -Z，向右 = +X；鏡頭方位角 azimuth 繞 Y 軸。
  */
 export class InputController {
   private keys = new Set<string>();
+  private disabled = false;
   /** 觸控虛擬搖桿向量（-1..1），由行動端 UI 寫入。 */
   public touchMove = {x: 0, z: 0};
   /** 本幀觸發的衝刺／普攻，由消費方讀取後清掉。 */
@@ -39,9 +41,37 @@ export class InputController {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibility);
+    }
+  }
+
+  /** 暫停或開啟彈窗時停用移動／普攻／衝刺捕獲並清空殘留狀態。 */
+  setDisabled(disabled: boolean): void {
+    this.disabled = disabled;
+    if (disabled) this.clear();
+  }
+
+  clear(): void {
+    this.keys.clear();
+    this.dashQueued = false;
+    this.attackQueued = false;
+    this.touchMove.x = 0;
+    this.touchMove.z = 0;
+  }
+
+  resetCamera(): void {
+    this.camera.azimuth = 0;
+    this.camera.polar = Math.PI / 3.2;
+    this.camera.distance = 8.5;
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.disabled) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      return;
+    }
     const k = e.key.toLowerCase();
     if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'j', 'k', 'q', 'e'].includes(k)) {
       e.preventDefault();
@@ -49,9 +79,9 @@ export class InputController {
     this.keys.add(k);
     if (k === ' ') this.dashQueued = true;
     if (k === 'j' || k === 'k') this.attackQueued = true;
-    // 鍵盤環視：Q / E 轉鏡頭
     if (k === 'q') this.camera.azimuth -= 0.12;
     if (k === 'e') this.camera.azimuth += 0.12;
+    if (k === 'c') this.resetCamera();
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -59,7 +89,11 @@ export class InputController {
   };
 
   private onBlur = (): void => {
-    this.keys.clear();
+    this.clear();
+  };
+
+  private onVisibility = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) this.clear();
   };
 
   /** 行動端 UI 寫入搖桿向量。 */
@@ -70,12 +104,12 @@ export class InputController {
 
   /** 觸控觸發衝刺。 */
   queueDash(): void {
-    this.dashQueued = true;
+    if (!this.disabled) this.dashQueued = true;
   }
 
   /** 觸控觸發普攻。 */
   queueAttack(): void {
-    this.attackQueued = true;
+    if (!this.disabled) this.attackQueued = true;
   }
 
   /** 鏡頭環視增量（拖曳用）。 */
@@ -126,6 +160,9 @@ export class InputController {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+    }
   }
 }
 
@@ -179,9 +216,9 @@ export function stepPlayerMove(
   state.dashTimer = Math.max(0, state.dashTimer - delta);
   state.attackTimer = Math.max(0, state.attackTimer - delta);
 
-  // 觸發衝刺
+  // 觸發衝刺：v0.3.0 原地按 Space 亦可沿 facing 方向突進
   let dashed = false;
-  if (input.consumeDash() && state.dashCooldown <= 0 && hasMove) {
+  if (input.consumeDash() && state.dashCooldown <= 0) {
     state.dashTimer = PLAYER.DASH_DURATION;
     state.dashCooldown = PLAYER.DASH_DURATION + 0.4;
     dashed = true;
@@ -189,7 +226,6 @@ export function stepPlayerMove(
 
   const speed = state.dashTimer > 0 ? PLAYER.DASH_SPEED : PLAYER.MOVE_SPEED * Math.max(0.5, speedScale);
   if (hasMove) {
-    // 把輸入向量旋轉到鏡頭座標系
     const a = input.camera.azimuth;
     const cos = Math.cos(a);
     const sin = Math.sin(a);
@@ -199,6 +235,9 @@ export function stepPlayerMove(
     state.z += worldZ * speed * delta;
     const target = Math.atan2(worldX, worldZ);
     state.facing = dampAngle(state.facing, target, 12, delta);
+  } else if (state.dashTimer > 0) {
+    state.x += Math.sin(state.facing) * speed * delta;
+    state.z += Math.cos(state.facing) * speed * delta;
   }
 
   // 場景邊界

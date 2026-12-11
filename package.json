@@ -1,14 +1,15 @@
 {
   "name": "splicer",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
+    "build:single": "node scripts/build-singlefile.mjs",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/game/simulation.test.ts src/game/expansion.test.ts src/game/plugins.test.ts src/game/quality.test.ts src/three/input.test.ts"
+    "test": "tsx --test src/game/simulation.test.ts src/game/expansion.test.ts src/game/plugins.test.ts src/game/quality.test.ts src/game/v020.test.ts src/game/v030.test.ts src/game/v040.test.ts src/game/v050.test.ts src/game/v060.test.ts src/three/input.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

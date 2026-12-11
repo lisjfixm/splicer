@@ -141,7 +141,7 @@ export class FxPool {
   burstRing(x: number, y: number, z: number, color: number, maxRadius = 1.0): void {
     const slot = this.rings.find((r) => !r.active) ?? this.rings[0];
     if (!slot) return;
-    if (!this.ringGeo) this.ringGeo = new THREE.RingGeometry(0.28, 0.36, 28);
+    if (!this.ringGeo) this.ringGeo = new THREE.RingGeometry(0.28, 0.36, 64);
     slot.mesh.geometry = this.ringGeo;
     slot.mesh.position.set(x, y, z);
     slot.mat.color.setHex(color);
@@ -175,8 +175,8 @@ export class FxPool {
       geo = new THREE.TorusGeometry(
         stage.radius,
         stage.tube + (crit ? 0.012 : 0),
-        8,
-        24,
+        18,
+        48,
         stage.arc,
       );
       this.arcGeos.set(geoKey, geo);
